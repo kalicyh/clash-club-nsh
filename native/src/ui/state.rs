@@ -896,11 +896,11 @@ impl State {
                     self.preview.partial.set(partial);
                     self.preview.loaded_id.set(self.preview.id.get_untracked());
                     self.preview.loaded.set(true);
-                    self.preview.finish(None);
+                    self.preview.finish_load(None);
                 }
             }
             Event::ProfileDelay(serial, name, ms) => {
-                if self.preview.serial.get_untracked() == serial {
+                if self.preview.delay_serial.get_untracked() == serial {
                     self.preview.progress.update(|v| {
                         v.pending.remove(&name);
                     });
@@ -913,8 +913,10 @@ impl State {
                 }
             }
             Event::ProfileDone(serial, error) => {
-                if self.preview.serial.get_untracked() == serial {
-                    self.preview.finish(error);
+                if self.preview.delay_serial.get_untracked() == serial {
+                    self.preview.finish_delay(error);
+                } else if self.preview.serial.get_untracked() == serial {
+                    self.preview.finish_load(error);
                 }
             }
             Event::Delay(name, ms) => {

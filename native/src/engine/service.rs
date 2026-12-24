@@ -531,6 +531,7 @@ impl Service {
                 logs=self.logs.next(), if self.page == Some(Page::Logs) => self.emit(logs).await,
             }
         }
+        self.cancel_preview();
     }
 
     async fn core_signal(
@@ -1297,9 +1298,6 @@ impl Service {
         self.views.borrow_and_update();
         if !show_routes {
             self.probes.cancel();
-        }
-        if page != Some(Page::Profiles) {
-            self.cancel_preview();
         }
         if page != Some(Page::Core) {
             self.end_http_test().await;

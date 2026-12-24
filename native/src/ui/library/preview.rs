@@ -10,7 +10,9 @@ pub(in crate::ui) struct Preview {
     /// Keeping it separate from the request serial lets us reuse completed
     /// results when the user leaves and returns to the page.
     pub revision: Signal<Option<u64>>,
+    pub next_serial: Signal<u64>,
     pub serial: Signal<u64>,
+    pub delay_serial: Signal<u64>,
     pub nodes: Signal<Arc<Vec<ProfileNode>>>,
     pub partial: Signal<bool>,
     pub error: Signal<Option<String>>,
@@ -27,7 +29,9 @@ impl Preview {
             id: signal(String::new()),
             loaded_id: signal(String::new()),
             revision: signal(None),
+            next_serial: signal(0),
             serial: signal(0),
+            delay_serial: signal(0),
             nodes: signal(Arc::default()),
             partial: signal(false),
             error: signal(None),
@@ -39,15 +43,24 @@ impl Preview {
         }
     }
 
+    fn alloc_serial(self) -> u64 {
+        let mut next = 0;
+        self.next_serial.update(|v| {
+            *v += 1;
+            next = *v;
+        });
+        next
+    }
+
     pub fn reset(self) {
-        self.serial.update(|v| *v += 1);
+        let serial = self.alloc_serial();
+        self.serial.set(serial);
         self.nodes.set(Arc::default());
         self.loaded_id.set(String::new());
         self.partial.set(false);
         self.error.set(None);
         self.loading.set(false);
         self.loaded.set(false);
-        self.progress.set(state::DelayProgress::default());
     }
 
     fn request(self, s: State, names: Vec<String>) {
@@ -56,34 +69,49 @@ impl Preview {
 
     fn request_for(self, s: State, id: String, names: Vec<String>) {
         let Some(client) = s.client.get() else { return };
-        if names.is_empty() {
+        let serial = if names.is_empty() {
             self.reset();
             self.loading.set(true);
+            self.serial.get_untracked()
         } else {
-            self.serial.update(|v| *v += 1);
+            let serial = self.alloc_serial();
+            self.delay_serial.set(serial);
             self.delay_id.set(id.clone());
             self.error.set(None);
             self.progress.set(state::DelayProgress::new(&names));
-        }
-        if let Err(error) =
-            client.send(Action::ProfileNodes(self.serial.get_untracked(), id, names))
-        {
-            self.finish(Some(error.to_string()));
+            serial
+        };
+        if let Err(error) = client.send(Action::ProfileNodes(serial, id, names)) {
+            if serial == self.delay_serial.get_untracked() {
+                self.finish_delay(Some(error.to_string()));
+            } else {
+                self.finish_load(Some(error.to_string()));
+            }
         }
     }
 
-    pub fn finish(self, error: Option<String>) {
-        self.progress.set(state::DelayProgress::default());
+    pub fn finish_load(self, error: Option<String>) {
         self.loading.set(false);
         self.loaded.set(error.is_none());
         self.error.set(error);
+    }
+
+    pub fn finish_delay(self, error: Option<String>) {
+        self.progress.set(state::DelayProgress::default());
+        if error.is_some() {
+            self.error.set(error);
+        }
     }
 }
 
 fn node(s: State, n: ProfileNode) -> View {
     let p = s.preview;
     let name = n.name.clone();
-    let waiting = computed(move || p.progress.with(|set| set.pending.contains(&name)));
+    let waiting = computed(move || {
+        let id = p.id.get();
+        p.delay_id.with(|active| *active == id)
+            && p.progress.with(|set| set.pending.contains(&name))
+    });
     let name = n.name.clone();
     let ms = computed(move || {
         let id = p.id.get();
@@ -182,14 +210,17 @@ pub(super) fn panel(s: State) -> View {
     });
     let order = computed(move || {
         let id = p.id.get();
+        let active_delay = p.delay_id.with(|active| *active == id);
         p.nodes.with(|nodes| {
             let mut indices: Vec<_> = (0..nodes.len()).collect();
             p.delays.with(|all| {
                 let delays = all.get(&id);
                 p.progress.with(|pending| {
+                    let idle = state::DelayProgress::default();
+                    let progress = if active_delay { pending } else { &idle };
                     indices.sort_by_cached_key(|i| {
                         let name = &nodes[*i].name;
-                        pending.sort_key(name, delays.and_then(|d| d.get(name).copied()))
+                        progress.sort_key(name, delays.and_then(|d| d.get(name).copied()))
                     })
                 })
             });

@@ -146,7 +146,9 @@ impl Service {
     }
 
     pub(super) async fn profile_nodes(&mut self, serial: u64, id: String, names: Vec<String>) {
-        if let Some(task) = self.preview_job.take() {
+        if !names.is_empty()
+            && let Some(task) = self.preview_job.take()
+        {
             task.abort();
         }
         let Ok((config, nodes, partial)) = self
