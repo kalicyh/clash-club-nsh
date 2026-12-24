@@ -16,8 +16,9 @@ pub(in crate::ui) struct Preview {
     pub error: Signal<Option<String>>,
     pub loading: Signal<bool>,
     pub loaded: Signal<bool>,
+    pub delay_id: Signal<String>,
     pub progress: Signal<state::DelayProgress>,
-    pub delays: Signal<HashMap<String, u32>>,
+    pub delays: Signal<HashMap<String, HashMap<String, u32>>>,
 }
 
 impl Preview {
@@ -32,6 +33,7 @@ impl Preview {
             error: signal(None),
             loading: signal(false),
             loaded: signal(false),
+            delay_id: signal(String::new()),
             progress: signal(state::DelayProgress::default()),
             delays: signal(HashMap::new()),
         }
@@ -46,7 +48,6 @@ impl Preview {
         self.loading.set(false);
         self.loaded.set(false);
         self.progress.set(state::DelayProgress::default());
-        self.delays.set(HashMap::new());
     }
 
     fn request(self, s: State, names: Vec<String>) {
@@ -60,6 +61,7 @@ impl Preview {
             self.loading.set(true);
         } else {
             self.serial.update(|v| *v += 1);
+            self.delay_id.set(id.clone());
             self.error.set(None);
             self.progress.set(state::DelayProgress::new(&names));
         }
@@ -83,7 +85,11 @@ fn node(s: State, n: ProfileNode) -> View {
     let name = n.name.clone();
     let waiting = computed(move || p.progress.with(|set| set.pending.contains(&name)));
     let name = n.name.clone();
-    let ms = computed(move || p.delays.with(|d| d.get(&name).copied()));
+    let ms = computed(move || {
+        let id = p.id.get();
+        p.delays
+            .with(|d| d.get(&id).and_then(|m| m.get(&name).copied()))
+    });
     let test = n.name.clone();
     row()
         .h(px(44.))
@@ -175,13 +181,15 @@ pub(super) fn panel(s: State) -> View {
         }
     });
     let order = computed(move || {
+        let id = p.id.get();
         p.nodes.with(|nodes| {
             let mut indices: Vec<_> = (0..nodes.len()).collect();
-            p.delays.with(|delays| {
+            p.delays.with(|all| {
+                let delays = all.get(&id);
                 p.progress.with(|pending| {
                     indices.sort_by_cached_key(|i| {
                         let name = &nodes[*i].name;
-                        pending.sort_key(name, delays.get(name).copied())
+                        pending.sort_key(name, delays.and_then(|d| d.get(name).copied()))
                     })
                 })
             });

@@ -360,6 +360,16 @@ impl Service {
             self.respond(result).await;
             self.emit(Event::Busy(false)).await;
         }
+        #[cfg(target_os = "windows")]
+        if std::env::args().any(|arg| arg == "--enable-tun")
+            && self.catalog.has_profile()
+            && self.core_authorized()
+        {
+            self.emit(Event::Busy(true)).await;
+            let result = self.set_tun(true).await;
+            self.respond(result).await;
+            self.emit(Event::Busy(false)).await;
+        }
         if self.catalog.app["autoCheckUpdate"] == true {
             let result = self.handle(Action::CheckAppUpdate).await;
             self.respond(result).await;
@@ -674,7 +684,6 @@ impl Service {
             system_proxy: self.proxy.is_some(),
             standby: self.standby(),
             mixed_ready: self.mixed_available(),
-            #[cfg(target_os = "macos")]
             core_authorized: self.core_authorized(),
             dns_guarded: self.dns_guarded && self.process.is_some(),
             root: self.ws.root.clone(),
@@ -895,9 +904,15 @@ impl Service {
         }
     }
 
-    #[cfg(target_os = "macos")]
     fn core_authorized(&self) -> bool {
-        super::network::authorized()
+        #[cfg(target_os = "macos")]
+        {
+            super::network::authorized()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            core::binary(&self.assets).is_ok_and(|bin| super::privilege::authorized(&bin))
+        }
     }
 
     async fn prepare_core(&self, catalog: &Catalog, cfg: &Value) -> Result<(CoreFiles, String)> {
@@ -964,6 +979,16 @@ impl Service {
             } else {
                 !self.core_authorized()
             }
+        } else {
+            standby
+        };
+        #[cfg(not(target_os = "macos"))]
+        let standby = if !standby && cfg["tun"]["enable"] == true && !self.core_authorized() {
+            self.emit(Event::Failure(
+                "虚拟网卡未启动，请重新开启虚拟网卡以授予管理员权限".into(),
+            ))
+            .await;
+            true
         } else {
             standby
         };
@@ -1041,6 +1066,23 @@ impl Service {
         if on {
             super::network::ensure_service(true).await?;
         }
+        #[cfg(target_os = "linux")]
+        if on && !self.core_authorized() {
+            let binary = core::binary(&self.assets)?;
+            super::privilege::authorize(binary).await?;
+            // An already-running child process does not inherit newly granted file capabilities.
+            if self.process.is_some() {
+                self.stop().await?;
+            }
+            self.status().await;
+        }
+        #[cfg(target_os = "windows")]
+        if on && !self.core_authorized() {
+            super::privilege::relaunch_elevated()?;
+            let _ = self.stop().await;
+            self.emit(Event::QuitForElevation).await;
+            return Ok(());
+        }
         if on && self.process.is_none() {
             self.start().await?;
         }
@@ -1085,10 +1127,7 @@ impl Service {
                 "内核处于待机状态，请手动开启系统代理"
             );
             // A proxy request must never change the saved TUN preference.
-            #[cfg(target_os = "macos")]
             let suspend = !self.core_authorized();
-            #[cfg(not(target_os = "macos"))]
-            let suspend = false;
             if let Err(error) = self
                 .apply_runtime(self.catalog.draft(), true, true, suspend)
                 .await
@@ -1366,7 +1405,6 @@ impl Service {
             Some(page @ (Page::Overview | Page::Proxies))
                 if self.show_routes || page == Page::Proxies =>
             {
-                self.emit(Event::ResetDelays).await;
                 let route_mode =
                     (page == Page::Overview).then(|| string(&self.catalog.control, "mode"));
                 if route_mode != Some("direct")
@@ -1596,7 +1634,7 @@ impl Service {
             .check_edits(&draft)
             .await
             .unwrap_or_else(|_| Some("分项检查未完成，可在内核设置中重新检查".into()));
-        let reload = reload || draft.active_source_changed();
+        let reload = (reload || draft.active_source_changed()) && draft.catalog.has_profile();
         self.apply_runtime(draft, reload, false, self.tun_suspended)
             .await?;
         if let Some(report) = report {
@@ -2340,7 +2378,11 @@ impl Service {
             Change::Remove(kind, id) => {
                 d.remove(kind, &id)?;
                 let removal = crate::config::Removal::capture(&self.ws, &self.catalog, &d)?;
-                self.apply(d, true).await?;
+                let empty_profiles = kind == Kind::Profile && !d.catalog.has_profile();
+                if empty_profiles && self.process.is_some() {
+                    self.stop().await?;
+                }
+                self.apply(d, !empty_profiles).await?;
                 if kind == Kind::Profile {
                     let _ = std::fs::remove_file(super::plugins::PluginStore::profile_icon_path(
                         &self.ws, &id,

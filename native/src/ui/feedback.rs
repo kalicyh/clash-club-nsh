@@ -318,6 +318,24 @@ impl State {
             self.show();
             return;
         }
+        #[cfg(target_os = "windows")]
+        if on && page == Page::Tun && !self.core_authorized() {
+            self.confirm(
+                "需要管理员权限",
+                "开启虚拟网卡需要管理员权限。确认后将请求 UAC 授权并以管理员身份重新启动应用，重启后自动开启虚拟网卡。",
+                Action::Tun(true),
+            );
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if on && page == Page::Tun && !self.core_authorized() {
+            self.confirm(
+                "需要网络权限",
+                "开启虚拟网卡需要为内核授予网络能力（cap_net_admin）。确认后将弹出系统认证窗口，授权后无需重复输入密码。",
+                Action::Tun(true),
+            );
+            return;
+        }
         if f.core_pending() {
             // Leave the in-flight transaction alone. Keep at most one change
             // per switch, in click order, until the engine confirms its state.

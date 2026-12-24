@@ -235,6 +235,16 @@ impl State {
         self.exit(false);
     }
     fn exit(self, restart: bool) {
+        self.exit_with(
+            restart,
+            if restart {
+                "更新已安装，正在重启…"
+            } else {
+                "正在停止内核并保存数据…"
+            },
+        );
+    }
+    fn exit_with(self, restart: bool, notice: &'static str) {
         if self.quitting.get_untracked() {
             return;
         }
@@ -242,11 +252,7 @@ impl State {
         #[cfg(target_os = "macos")]
         self.open.set(false);
         self.busy.set(true);
-        self.notify(if restart {
-            "更新已安装，正在重启…"
-        } else {
-            "正在停止内核并保存数据…"
-        });
+        self.notify(notice);
         let client = self.client.get();
         spawn(async move {
             if let Some(client) = client {
@@ -418,6 +424,11 @@ impl State {
         self.status
             .with(|s| s.as_ref().is_some_and(|s| s.pid.is_some()))
     }
+    #[cfg(not(target_os = "macos"))]
+    pub fn core_authorized(self) -> bool {
+        self.status
+            .with(|s| s.as_ref().is_some_and(|s| s.core_authorized))
+    }
     pub fn has_profile(self) -> bool {
         self.config().is_some_and(|c| c.has_profile())
     }
@@ -568,6 +579,7 @@ impl State {
                 self.app_update.set(state);
             }
             Event::RestartApp => self.exit(!cfg!(target_os = "macos")),
+            Event::QuitForElevation => self.exit_with(false, "正在以管理员身份重启…"),
             Event::Approval(request) => {
                 if request.is_some() {
                     self.show();
@@ -629,6 +641,25 @@ impl State {
                         .groups
                         .with_untracked(|g| g.visible_groups_in_mode(show, mode).len());
                     self.counts.update(|counts| counts.0 = Some(total));
+                }
+                if self.preview.delays.with_untracked(|d| {
+                    d.keys().any(|id| {
+                        !status
+                            .config
+                            .items(Kind::Profile)
+                            .iter()
+                            .any(|p| p["id"] == *id)
+                    })
+                }) {
+                    self.preview.delays.update(|d| {
+                        d.retain(|id, _| {
+                            status
+                                .config
+                                .items(Kind::Profile)
+                                .iter()
+                                .any(|p| p["id"] == *id)
+                        });
+                    });
                 }
                 if profile_changed || pid_changed {
                     self.end_test();
@@ -873,9 +904,12 @@ impl State {
                     self.preview.progress.update(|v| {
                         v.pending.remove(&name);
                     });
-                    self.preview.delays.update(|v| {
-                        v.insert(name, ms);
-                    });
+                    let id = self.preview.delay_id.get_untracked();
+                    if !id.is_empty() {
+                        self.preview.delays.update(|v| {
+                            v.entry(id).or_default().insert(name, ms);
+                        });
+                    }
                 }
             }
             Event::ProfileDone(serial, error) => {
@@ -901,7 +935,6 @@ impl State {
                     self.delays.update(|d| d.extend(changes));
                 }
             }
-            Event::ResetDelays => self.delays.set(HashMap::new()),
             Event::DelaysDone => self.end_test(),
             Event::Usage(report) => self.report.set(report),
             Event::DnsResult(text) => self.dns_result.set(text),

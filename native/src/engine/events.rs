@@ -64,7 +64,6 @@ pub struct Status {
     pub system_proxy: bool,
     pub standby: bool,
     pub mixed_ready: bool,
-    #[cfg(target_os = "macos")]
     pub core_authorized: bool,
     pub dns_guarded: bool,
     pub root: PathBuf,
@@ -232,6 +231,7 @@ pub enum Event {
     MeslDone(String),
     AppUpdate(super::update::State),
     RestartApp,
+    QuitForElevation,
     Approval(Option<(u64, String)>),
     Ready(Status),
     Editor(Editor),
@@ -269,7 +269,6 @@ pub enum Event {
     ProfileDone(u64, Option<String>),
     Delay(String, u32),
     DelayBatch(std::collections::HashMap<String, u32>),
-    ResetDelays,
     DelaysDone,
     Usage(Arc<Report>),
     Insights(Option<Arc<super::usage::insights::Insights>>),

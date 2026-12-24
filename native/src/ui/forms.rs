@@ -315,7 +315,23 @@ fn panel(s: State, panel: Panel, compact: Signal<bool>) -> View {
                     "允许免确认写入"
                 }
                 Action::Change(Change::Settings(_)) => "允许本机操作",
-                Action::Change(Change::Remove(..)) => "删除并切换订阅",
+                Action::Change(Change::Remove(kind, _)) => {
+                    if *kind == Kind::Profile
+                        && s.config()
+                            .is_some_and(|c| c.items(Kind::Profile).len() <= 1)
+                    {
+                        "删除并停止内核"
+                    } else {
+                        "删除并切换订阅"
+                    }
+                }
+                Action::Tun(true) => {
+                    if cfg!(target_os = "windows") {
+                        "以管理员身份重启"
+                    } else {
+                        "授予权限并开启"
+                    }
+                }
                 _ => "继续",
             };
             let destructive_action = matches!(

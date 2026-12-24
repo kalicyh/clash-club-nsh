@@ -228,7 +228,11 @@ fn more_actions(
                         action,
                     );
                 } else {
-                    s.error("这是正在使用的唯一订阅，请先停止内核。".into());
+                    s.confirm(
+                        format!("删除「{name}」"),
+                        "这是最后一份订阅。删除后会停止内核并释放代理，现有连接会中断。",
+                        action,
+                    );
                 }
             } else {
                 s.send(action)

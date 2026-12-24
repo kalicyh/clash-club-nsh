@@ -1,10 +1,7 @@
 use super::*;
 use crate::{config::core, engine::events::Status};
 
-fn entry(
-    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))] s: State,
-    state: &Status,
-) -> View {
+fn entry(s: State, state: &Status) -> View {
     let name = core::LABEL;
     let present = state.core_installed;
     let detail = if present {
@@ -20,13 +17,17 @@ fn entry(
         .child(spacer());
     if present {
         line = line.child(secondary("当前").text_color(good()));
-    }
-    #[cfg(target_os = "macos")]
-    if present {
-        if state.core_authorized {
-            line = line.child(secondary("网络服务已授权").text_color(good()));
+        let (granted, pending) = if cfg!(target_os = "macos") {
+            ("网络服务已授权", "开启系统代理或虚拟网卡时授权后台服务")
+        } else if cfg!(target_os = "windows") {
+            ("管理员已授权", "开启虚拟网卡时请求管理员权限")
         } else {
-            line = line.child(secondary("开启系统代理或虚拟网卡时授权后台服务"));
+            ("网络权限已授权", "开启虚拟网卡时请求网络权限")
+        };
+        if state.core_authorized {
+            line = line.child(secondary(granted).text_color(good()));
+        } else {
+            line = line.child(secondary(pending));
         }
         if state.pid.is_some() {
             if state.standby && state.config.control["tun"]["enable"] == true {
@@ -35,9 +36,15 @@ fn entry(
                         .disabled(move || s.busy.get() || s.feedback.core_pending()),
                 );
             }
-            return line.child(
-                button("停止 Concord", move || s.send(Action::Stop)).disabled(move || s.busy.get()),
-            );
+            return line
+                .child(
+                    button("重启内核", move || s.send(Action::Restart))
+                        .disabled(move || s.busy.get()),
+                )
+                .child(
+                    button("停止 Concord", move || s.send(Action::Stop))
+                        .disabled(move || s.busy.get()),
+                );
         }
         if state.config.control["tun"]["enable"] == true {
             return line.child(

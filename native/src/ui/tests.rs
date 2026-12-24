@@ -39,8 +39,7 @@ fn running_state() -> State {
         system_proxy: false,
         standby: false,
         mixed_ready: true,
-        #[cfg(target_os = "macos")]
-        core_authorized: false,
+        core_authorized: !cfg!(target_os = "macos"),
         dns_guarded: false,
         root: ws.root.clone(),
         revision: 1,
@@ -1373,6 +1372,7 @@ fn pkg_permission_is_read_only_and_separate_from_tun() -> Result<(), String> {
     app.wait_for("停止内核")?;
     app.press("label:内核设置 >> nth=0")?;
     app.wait_for("网络服务已授权")?;
+    assert!(app.shows("重启内核") && app.shows("停止 Concord"));
     assert!(!app.shows("授权 Smart") && !app.shows("撤销授权"));
     app.press("label:虚拟网卡开关")?;
     app.wait_for("模拟已开启")?;
@@ -2423,7 +2423,11 @@ fn sunset_preview_keeps_navigation_and_services_in_view() -> Result<(), String> 
         app.wait_for("label:查看 Discord 服务状态")?;
         assert!(app.shows("运行中") && app.shows("Example A"));
         assert!(app.screen().press_target("Example A")?.is_none());
-        assert!(app.screen().press_target("运行中")?.is_none());
+        assert!(app.screen().press_target("运行中")?.is_some());
+        app.press("运行中")?;
+        app.wait_for("将重新启动内核并中断当前连接，确定要重启吗？")?;
+        app.press("返回")?;
+        app.wait_for_gone("role:dialog", Duration::from_secs(1))?;
         assert!(app.shows("服务状态") && !app.screen().enabled("label:重新检测服务")?);
         assert!(!app.shows("Offline") && !app.shows("本地配置"));
         assert!(!app.shows("label:选择 Test group · Example D"));
@@ -3511,6 +3515,9 @@ fn inactive_subscription_preview_and_test_stay_separate_from_activation() -> Res
         app.press("label:预览订阅 Offline")?;
         app.wait_for("Live endpoint")?;
         assert!(!app.shows("24 ms"));
+        app.press("label:预览订阅 Second")?;
+        app.wait_for("Other endpoint")?;
+        app.wait_for("24 ms")?;
     }
     Ok(())
 }

@@ -14,6 +14,8 @@ pub mod mitm;
 mod network;
 pub mod plugins;
 pub mod portrait;
+#[cfg(not(target_os = "macos"))]
+mod privilege;
 pub mod probe;
 pub mod process;
 pub mod profiles;

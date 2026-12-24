@@ -161,8 +161,8 @@ pub(super) fn engine(s: State, show_node: bool) -> View {
             .font_weight(FontWeight::BOLD),
         )
         .child(divider().h(px(21.)))
-        .child(
-            label(move || {
+        .child({
+            let badge = label(move || {
                 if node.get().is_some() && !s.feedback.core_pending() {
                     status.to_owned()
                 } else {
@@ -172,8 +172,26 @@ pub(super) fn engine(s: State, show_node: bool) -> View {
             .flex_shrink_0()
             .text_size(|| scaled(0.015, 13., 23.))
             .font_weight(FontWeight::MEDIUM)
-            .truncate(),
-        )
+            .truncate();
+            if show_node && running {
+                control("重启内核", move || {
+                    s.confirm(
+                        "重启内核",
+                        "将重新启动内核并中断当前连接，确定要重启吗？",
+                        Action::Restart,
+                    );
+                })
+                .flex_shrink_0()
+                .px(px(4.))
+                .py(px(1.))
+                .disabled(move || s.busy.get() || s.feedback.core_pending())
+                .disabled_style(|v| v.opacity(1.))
+                .hover(|v| v.opacity(0.8))
+                .child(badge)
+            } else {
+                view().flex_shrink_0().child(badge)
+            }
+        })
     })
 }
 
