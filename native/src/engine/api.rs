@@ -273,6 +273,20 @@ impl Proxies {
         }
         groups
     }
+
+    pub fn visible_groups_in_mode(&self, show_hidden: bool, mode: &str) -> Vec<String> {
+        let mut groups = self.visible_groups(show_hidden);
+        if mode == "global"
+            && self
+                .proxies
+                .get("GLOBAL")
+                .is_some_and(|p| !p.all.is_empty())
+        {
+            groups.retain(|name| name != "GLOBAL");
+            groups.insert(0, "GLOBAL".to_owned());
+        }
+        groups
+    }
 }
 
 #[derive(Default, Deserialize, Clone)]
@@ -701,5 +715,30 @@ mod tests {
         assert_eq!(global.choices[1].0, "Work");
         assert!(data.routes("direct").is_none());
         assert!(Proxies::default().routes("rule").is_none());
+    }
+
+    #[test]
+    fn global_mode_shows_and_pins_global_group_even_when_hidden() {
+        let data: Proxies = serde_json::from_value(json!({"proxies": {
+            "GLOBAL": {"type":"Selector", "all":["DIRECT","Primary","Auto"], "now":"DIRECT", "hidden":true},
+            "Primary": {"type":"Selector", "all":["A"], "now":"A"},
+            "Auto": {"type":"URLTest", "all":["A"], "now":"A"},
+            "Hidden": {"type":"Selector", "all":["A"], "now":"A", "hidden":true},
+            "A": {"type":"Shadowsocks"}
+        }}))
+        .unwrap();
+        assert_eq!(data.visible_groups(false), ["Primary", "Auto"]);
+        assert_eq!(
+            data.visible_groups_in_mode(false, "rule"),
+            ["Primary", "Auto"]
+        );
+        assert_eq!(
+            data.visible_groups_in_mode(false, "global"),
+            ["GLOBAL", "Primary", "Auto"]
+        );
+        assert_eq!(
+            data.visible_groups_in_mode(true, "global"),
+            ["GLOBAL", "Primary", "Auto", "Hidden"]
+        );
     }
 }

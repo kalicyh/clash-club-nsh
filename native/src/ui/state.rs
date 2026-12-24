@@ -602,6 +602,11 @@ impl State {
                         )
                     })
                 });
+                let mode_changed = self.status.with_untracked(|old| {
+                    old.as_ref().is_some_and(|old| {
+                        old.config.control["mode"] != status.config.control["mode"]
+                    })
+                });
                 if self.status.with_untracked(|old| {
                     old.as_ref().is_none_or(|old| {
                         old.config.control["mode"] != status.config.control["mode"]
@@ -612,6 +617,18 @@ impl State {
                     || pid_changed
                 {
                     self.probes.set(themes::Results::default());
+                }
+                if !profile_changed
+                    && !pid_changed
+                    && mode_changed
+                    && self.counts.with_untracked(|c| c.0.is_some())
+                {
+                    let mode = string(&status.config.control, "mode");
+                    let show = self.show_hidden.get_untracked();
+                    let total = self
+                        .groups
+                        .with_untracked(|g| g.visible_groups_in_mode(show, mode).len());
+                    self.counts.update(|counts| counts.0 = Some(total));
                 }
                 if profile_changed || pid_changed {
                     self.end_test();
@@ -813,7 +830,14 @@ impl State {
                     self.delays
                         .update(|d| d.retain(|n, _| groups.proxies.contains_key(n)));
                 }
-                let names = groups.visible_groups(self.show_hidden.get_untracked());
+                let mode = self
+                    .status
+                    .with_untracked(|st| {
+                        st.as_ref()
+                            .map(|st| string(&st.config.control, "mode").to_owned())
+                    })
+                    .unwrap_or_default();
+                let names = groups.visible_groups_in_mode(self.show_hidden.get_untracked(), &mode);
                 self.counts.update(|counts| counts.0 = Some(names.len()));
                 if self.expanded.with_untracked(Option::is_none)
                     && let Some(first) = names.first()
