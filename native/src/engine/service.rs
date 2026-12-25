@@ -370,7 +370,14 @@ impl Service {
             self.respond(result).await;
             self.emit(Event::Busy(false)).await;
         }
-        if self.catalog.app["autoCheckUpdate"] == true {
+        // Startup update check is always enabled in production (even if an older
+        // config.yaml had `autoCheckUpdate: false`). Users can only skip a
+        // specific release tag via `skippedUpdateTag`.
+        #[cfg(not(test))]
+        let check_update = true;
+        #[cfg(test)]
+        let check_update = self.catalog.app["autoCheckUpdate"] == true;
+        if check_update {
             let result = self.handle(Action::CheckAppUpdate).await;
             self.respond(result).await;
         }

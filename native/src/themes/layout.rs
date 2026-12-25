@@ -602,7 +602,8 @@ impl ServiceLayout {
                     .items
                     .iter()
                     .all(|t| Target::SERVICES.contains(t) && seen.insert(t)),
-            "服务列表需要 1–13 个不同的内置服务"
+            "服务列表需要 1–{} 个不同的内置服务",
+            Target::SERVICES.len()
         );
         ensure!(
             (1..=self.items.len()).contains(&self.visible_count()),

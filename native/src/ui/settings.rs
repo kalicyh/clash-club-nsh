@@ -808,7 +808,30 @@ fn login(s: State) -> View {
 pub(super) fn updates(s: State) -> View {
     use crate::engine::update::{State as Update, release_tag_url, releases_url};
     section("软件更新")
-        .child(flag(s, "启动时检查更新", "每次启动自动检查一次 GitHub 正式版，发现新版本弹窗提示，不自动下载", "autoCheckUpdate", true))
+        .child(
+            secondary("每次启动自动检查 GitHub 正式版，发现新版本将弹窗提示；仅支持跳过单个版本，下一版本发布时会自动恢复提示。")
+                .text_size(px(12.)),
+        )
+        .child(dynamic(move || {
+            let skipped = s
+                .config()
+                .and_then(|c| c.app["skippedUpdateTag"].as_str().map(str::to_owned))
+                .unwrap_or_default();
+            if skipped.is_empty() {
+                return view();
+            }
+            row()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    secondary(format!("已忽略 {skipped} 的更新弹窗（下一版本将自动提示）"))
+                        .flex_1()
+                        .min_w(px(0.)),
+                )
+                .child(button("恢复提示", move || {
+                    s.change(Change::Settings(json!({"skippedUpdateTag": ""})));
+                }))
+        }))
         .child(dynamic(move || {
             let state = s.app_update.get();
             let message = match &state {
@@ -947,11 +970,17 @@ pub(super) fn update_modal(s: State) -> View {
             ),
         };
 
-        let mut actions = row().gap(px(8.)).justify_end().flex_wrap();
+        let mut actions = row().gap(px(8.)).items_center().flex_wrap();
         match &state {
-            Update::Available { .. } => {
+            Update::Available { tag, .. } => {
+                let skip_tag = tag.clone();
                 let url = target_url.clone();
                 actions = actions
+                    .child(button("此版本不提示", move || {
+                        s.change(Change::Settings(json!({"skippedUpdateTag": skip_tag})));
+                        s.close();
+                    }))
+                    .child(spacer())
                     .child(button("稍后提醒", move || s.close()))
                     .child(button("GitHub 发布页", move || {
                         let url = url.clone();
@@ -965,22 +994,28 @@ pub(super) fn update_modal(s: State) -> View {
                         s.send(Action::DownloadAppUpdate);
                     }));
             }
-            Update::Manual { .. } => {
+            Update::Manual { tag, .. } => {
+                let skip_tag = tag.clone();
                 let url = target_url.clone();
-                actions =
-                    actions
-                        .child(button("稍后提醒", move || s.close()))
-                        .child(primary_button("前往 GitHub 发布页", move || {
-                            let url = url.clone();
-                            spawn(async move {
-                                if !open_url(url.clone()).await {
-                                    s.error(format!("无法打开浏览器，请访问 {url}"));
-                                }
-                            });
-                        }));
+                actions = actions
+                    .child(button("此版本不提示", move || {
+                        s.change(Change::Settings(json!({"skippedUpdateTag": skip_tag})));
+                        s.close();
+                    }))
+                    .child(spacer())
+                    .child(button("稍后提醒", move || s.close()))
+                    .child(primary_button("前往 GitHub 发布页", move || {
+                        let url = url.clone();
+                        spawn(async move {
+                            if !open_url(url.clone()).await {
+                                s.error(format!("无法打开浏览器，请访问 {url}"));
+                            }
+                        });
+                    }));
             }
             Update::Checking | Update::Downloading(_) | Update::Staging => {
                 actions = actions
+                    .child(spacer())
                     .child(button("后台进行", move || s.close()))
                     .child(button("取消更新", move || {
                         s.send(Action::CancelAppUpdate);
@@ -1001,16 +1036,19 @@ pub(super) fn update_modal(s: State) -> View {
                         "安装时会关闭系统代理并停止内核，连接将中断。订阅与设置会保留，重启后按启动设置运行内核。",
                     )
                 };
-                actions = actions.child(button("稍后安装", move || s.close())).child(
-                    primary_button(button_text, move || {
-                        s.confirm(title.clone(), detail, Action::InstallAppUpdate(tag.clone()));
-                    })
-                    .disabled(move || s.busy.get()),
-                );
+                actions = actions
+                    .child(spacer())
+                    .child(button("稍后安装", move || s.close()))
+                    .child(
+                        primary_button(button_text, move || {
+                            s.confirm(title.clone(), detail, Action::InstallAppUpdate(tag.clone()));
+                        })
+                        .disabled(move || s.busy.get()),
+                    );
             }
             Update::Installing => {}
             _ => {
-                actions = actions.child(button("关闭", move || s.close()));
+                actions = actions.child(spacer()).child(button("关闭", move || s.close()));
             }
         }
 
@@ -1022,19 +1060,26 @@ pub(super) fn update_modal(s: State) -> View {
 
         if !notes.is_empty() {
             content = content.child(
-                card().flex_1().min_h(px(120.)).p(px(12.)).child(scrolled(
-                    view()
-                        .gap(px(6.))
-                        .child(secondary("更新日志").text_size(px(12.)))
-                        .child(label(notes).text_size(px(12.5))),
-                )),
+                card()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .p(px(12.))
+                    .gap(px(6.))
+                    .child(secondary("更新日志").text_size(px(12.)))
+                    .child(
+                        scrolled(label(notes).text_size(px(12.5)))
+                            .flex_1()
+                            .min_h(px(0.)),
+                    ),
             );
         } else {
             content = content.child(spacer());
         }
 
         content.child(actions)
-    });
+    })
+    .flex_1()
+    .min_h(px(0.));
 
     forms::content(s, state_title.get_untracked(), view(), body)
 }

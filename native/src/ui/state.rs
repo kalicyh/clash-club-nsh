@@ -574,10 +574,14 @@ impl State {
             Event::AppUpdate(state) => {
                 if let UpdateState::Available { tag, .. } | UpdateState::Manual { tag, .. } = &state
                 {
+                    let skipped = self
+                        .config()
+                        .and_then(|c| c.app["skippedUpdateTag"].as_str().map(str::to_owned))
+                        .is_some_and(|s| s == *tag);
                     let already = self
                         .prompted_update
                         .with_untracked(|last| last.as_deref() == Some(tag.as_str()));
-                    if !already {
+                    if !skipped && !already {
                         self.prompted_update.set(Some(tag.clone()));
                         if self.panel.with_untracked(Option::is_none) {
                             self.panel.set(Some(Panel::AppUpdate));

@@ -46,20 +46,20 @@ pub enum Target {
 
 impl Target {
     pub const SERVICES: [Self; 14] = [
-        Self::ChatGpt,
-        Self::Claude,
-        Self::Discord,
-        Self::Bilibili,
-        Self::Google,
         Self::GitHub,
-        Self::YouTube,
+        Self::ChatGpt,
         Self::Gemini,
+        Self::Claude,
         Self::Antigravity,
+        Self::Google,
+        Self::Bilibili,
+        Self::Spotify,
+        Self::YouTube,
+        Self::TikTok,
+        Self::Discord,
         Self::Netflix,
         Self::Disney,
         Self::Prime,
-        Self::Spotify,
-        Self::TikTok,
     ];
 
     pub fn name(self) -> &'static str {

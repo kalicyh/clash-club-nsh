@@ -65,7 +65,7 @@ fn defaults() -> Value {
         "core":core::ID,"controlDns":false,"controlSniff":true,"enableTrafficLogger":true,
         "sysProxy":{"enable":false,"mode":"manual"},"mcpEnabled":false,"mcpAllowWrites":false,
         "mcpPort":28765,"appTheme":"system","subscriptionTimeout":30000,"autoStartCore":true,
-        "autoCloseConnection":true,"enableSmartOverride":false,"autoCheckUpdate":true
+        "autoCloseConnection":true,"enableSmartOverride":false,"autoCheckUpdate":true,"skippedUpdateTag":""
     })
 }
 

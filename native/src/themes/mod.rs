@@ -632,6 +632,22 @@ impl Store {
                 .unwrap_or_default());
         }
         let mut store: Self = serde_json::from_slice(&read_limited(&path, STORE_LIMIT)?)?;
+        // Forward-compatible migration: when a new built-in service target is
+        // added (e.g. Antigravity), existing saved service orders contain a
+        // valid subset of `Target::SERVICES`. Append new targets before
+        // `validate()` so upgrading does not discard the user's `themes.json`.
+        for prefs in store.preferences.values_mut() {
+            if !prefs.services.is_empty() && prefs.services.len() < Target::SERVICES.len() {
+                let mut seen = std::collections::BTreeSet::new();
+                if prefs
+                    .services
+                    .iter()
+                    .all(|t| Target::SERVICES.contains(t) && seen.insert(*t))
+                {
+                    prefs.services = ServiceLayout::complete_order(&prefs.services);
+                }
+            }
+        }
         store.validate()?;
         for plugin in &mut store.plugins {
             let upgraded = if plugin.id == "example.system"

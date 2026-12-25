@@ -1,6 +1,6 @@
 All 14 service icons in this directory are original colored SVGs from [theSVG](https://thesvg.org/):
 
-- `antigravity.svg` (`antigravity-google/color.svg`)
+- `antigravity.svg` (`google-antigravity/default.svg`)
 - `gemini.svg` (`google-gemini/default.svg`)
 - `claude.svg` (`claude/color.svg`)
 - `openai.svg` (`openai/default.svg`)

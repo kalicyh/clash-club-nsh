@@ -2763,10 +2763,12 @@ fn ServicesFixture() -> impl IntoElement {
                         "Tokyo · Example · long long long long name",
                         Support::Available,
                     ),
+                    Target::Gemini => ("SG", "203.0.113.32", "Singapore", Support::Restricted),
                     Target::Discord => ("SG", "203.0.113.32", "Singapore", Support::Restricted),
                     Target::Bilibili => ("HK", "192.0.2.90", "Hong Kong", Support::Reachable),
                     Target::Google => ("", "", "Example A", Support::Available),
-                    Target::GitHub => ("", "", "Unknown", Support::Reachable),
+                    Target::GitHub => ("HK", "192.0.2.90", "Unknown", Support::Reachable),
+                    Target::Antigravity => ("", "", "Isolated", Support::Reachable),
                     _ => ("", "", "", Support::Timeout),
                 };
                 let report = Report {
@@ -2922,11 +2924,11 @@ fn sunset_shows_per_service_flags_addresses_and_refreshes_shared_results() -> Re
             tile,
             all,
             refresh,
+            "GitHub",
             "ChatGPT",
+            "Gemini",
             "Claude",
-            "Discord",
-            "Bilibili",
-            "label:查看 Bilibili 服务状态",
+            "label:查看 Claude 服务状态",
             "label:查看全部节点",
             "🇯🇵 日本 · 东京",
             "商业网络 · 192.0.2.8",
@@ -3019,14 +3021,14 @@ fn ServiceLayoutFixture() -> impl IntoElement {
                 3 => assert_eq!(
                     request.targets,
                     [
-                        Discord,
-                        Bilibili,
-                        Google,
                         Gemini,
                         Antigravity,
+                        Google,
+                        Bilibili,
+                        TikTok,
+                        Discord,
                         Disney,
-                        Prime,
-                        TikTok
+                        Prime
                     ]
                 ),
                 4 => assert_eq!(
@@ -3128,9 +3130,9 @@ fn sunset_service_order_updates_the_fixed_dashboard_and_survives_reopening() -> 
         892.,
         600.,
     );
-    let first = "label:查看 ChatGPT 服务状态";
-    let last = "label:查看 Bilibili 服务状态";
-    let added = "label:查看 GitHub 服务状态";
+    let first = "label:查看 GitHub 服务状态";
+    let last = "label:查看 Claude 服务状态";
+    let added = "label:查看 Google 服务状态";
     app.wait_for(first)?;
     app.set_viewport(size(px(892.), px(600.)))?;
     assert!(
@@ -3144,33 +3146,33 @@ fn sunset_service_order_updates_the_fixed_dashboard_and_survives_reopening() -> 
     assert_eq!(app.screen().layout(first)?.unwrap().bounds, before);
     app.press("label:查看全部服务")?;
     app.press("排序与展示")?;
-    app.wait_for("label:移入概览 GitHub")?;
-    assert!(!app.screen().enabled("label:上移ChatGPT")?);
+    app.wait_for("label:移入概览 Google")?;
+    assert!(!app.screen().enabled("label:上移GitHub")?);
     assert!(!app.screen().enabled("恢复默认顺序")?);
-    app.press("label:移入概览 GitHub")?;
-    app.wait_for("label:移出概览 GitHub")?;
-    app.press("label:下移GitHub")?;
-    app.wait_for("label:移入概览 Bilibili")?;
+    app.press("label:移入概览 Google")?;
+    app.wait_for("label:移出概览 Google")?;
+    app.press("label:下移Google")?;
+    app.wait_for("label:移入概览 Claude")?;
     app.press("完成")?;
     app.wait_for("重新检测全部")?;
     app.press_key("Escape")?;
     app.wait_for(added)?;
     assert!(!app.shows(last));
-    let github = app.screen().layout(added)?.unwrap().bounds;
-    assert_eq!(github.origin.y, before.origin.y);
-    assert!(github.origin.x > before.origin.x);
+    let google = app.screen().layout(added)?.unwrap().bounds;
+    assert_eq!(google.origin.y, before.origin.y);
+    assert!(google.origin.x > before.origin.x);
     app.press(added)?;
     app.press("排序与展示")?;
     let y = |query| app.screen().layout(query).unwrap().unwrap().bounds.origin.y;
     assert!(
-        y("label:上移ChatGPT") < y("label:上移GitHub")
-            && y("label:上移GitHub") < y("label:上移Claude")
+        y("label:上移GitHub") < y("label:上移Google")
+            && y("label:上移Google") < y("label:上移ChatGPT")
     );
-    app.press("label:移出概览 GitHub")?;
-    app.wait_for("label:移入概览 GitHub")?;
-    app.scroll("label:下移Claude", px(250.))?;
-    let end = app.screen().layout("label:下移TikTok")?.unwrap();
-    assert!(!end.hidden && !end.clipped && !app.screen().enabled("label:下移TikTok")?);
+    app.press("label:移出概览 Google")?;
+    app.wait_for("label:移入概览 Google")?;
+    app.scroll("label:下移ChatGPT", px(250.))?;
+    let end = app.screen().layout("label:下移Prime Video")?.unwrap();
+    assert!(!end.hidden && !end.clipped && !app.screen().enabled("label:下移Prime Video")?);
     app.press("恢复默认顺序")?;
     app.press("完成")?;
     app.press_key("Escape")?;
