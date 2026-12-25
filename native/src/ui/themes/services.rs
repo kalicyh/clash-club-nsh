@@ -47,6 +47,10 @@ fn service_icon(target: Target) -> Svg {
             include_str!("../../../assets/services/gemini.svg"),
             0x8875f5ff,
         ),
+        Antigravity => (
+            include_str!("../../../assets/services/antigravity.svg"),
+            0x6366f1ff,
+        ),
         Netflix => (
             include_str!("../../../assets/services/netflix.svg"),
             0xe50914ff,
@@ -177,17 +181,46 @@ impl Results {
         regional_label(move || name.clone(), || px(14.), label)
     }
 
+    fn google_geo_for_node(&self, node: Option<&str>) -> Option<(String, bool)> {
+        let node = node?;
+        for src in [Target::Gemini, Target::YouTube] {
+            if let Some(r) = self.get(src)
+                && r.node.as_deref() == Some(node)
+                && let Some(code) = r.country.as_deref()
+            {
+                let blocked = matches!(code, "CN" | "RU" | "BY" | "CU" | "IR" | "KP" | "SY")
+                    || (src == Target::Gemini && r.support == Support::Unsupported);
+                return Some((code.to_owned(), blocked));
+            }
+        }
+        None
+    }
+
     // Only infer an address when we actually observed both connections on
     // the same outbound and all the evidence agrees. Label it as a reference.
     fn address(&self, target: Target) -> (Option<String>, Option<std::net::IpAddr>, bool) {
         let Some(report) = self.get(target) else {
             return (None, None, false);
         };
-        let region = report.country.clone();
+        let region = if target == Target::Antigravity {
+            report.country.clone().or_else(|| {
+                self.google_geo_for_node(report.node.as_deref())
+                    .map(|(code, _)| code)
+            })
+        } else {
+            report.country.clone()
+        };
         let exact = (region.clone(), report.ip, false);
         if report.node.is_none() || matches!(report.support, Support::Failed | Support::Timeout) {
             return exact;
         }
+        // Google services (Gemini / YouTube / Antigravity) determine region via
+        // Google's own GeoIP, which can differ from Cloudflare/IPPure ("送中").
+        // Never borrow a peer's country for them; only infer the reference IP.
+        let borrow_country = !matches!(
+            target,
+            Target::Gemini | Target::YouTube | Target::Antigravity
+        );
         let mut candidate = report.ip;
         let mut country = region;
         for other in self
@@ -196,12 +229,17 @@ impl Results {
             .filter(|v| v.node == report.node && v.ip.is_some())
         {
             if (candidate.is_some() && candidate != other.ip)
-                || (country.is_some() && other.country.is_some() && country != other.country)
+                || (borrow_country
+                    && country.is_some()
+                    && other.country.is_some()
+                    && country != other.country)
             {
                 return exact;
             }
             candidate = other.ip;
-            country = country.or_else(|| other.country.clone());
+            if borrow_country {
+                country = country.or_else(|| other.country.clone());
+            }
         }
         (
             country,
@@ -556,11 +594,35 @@ impl Row {
         let empty = s.probe_unavailable();
         s.probes.with(|results| {
             let report = results.get(target).filter(|_| empty.is_none());
-            let tone = report.map(|r| r.support);
+            let mut tone = report.map(|r| r.support);
+            let (country, ip, inferred) = if report.is_some() {
+                results.address(target)
+            } else {
+                (None, None, false)
+            };
+            if target == Target::Antigravity
+                && tone == Some(Support::Reachable)
+                && let Some((_, blocked)) =
+                    results.google_geo_for_node(report.and_then(|r| r.node.as_deref()))
+            {
+                tone = Some(if blocked {
+                    Support::Unsupported
+                } else {
+                    Support::Available
+                });
+            }
             let status = match tone {
                 Some(Support::Available) => "可用",
                 Some(Support::Reachable) => "可达",
                 Some(Support::Restricted) => "受限",
+                Some(Support::Unsupported)
+                    if matches!(
+                        target,
+                        Target::Gemini | Target::YouTube | Target::Antigravity
+                    ) && country.as_deref() == Some("CN") =>
+                {
+                    "已送中"
+                }
                 Some(Support::Unsupported) => "地区受限",
                 Some(Support::Timeout) => "超时",
                 Some(Support::Failed) => "失败",
@@ -569,11 +631,6 @@ impl Row {
                 } else {
                     "待检测"
                 }),
-            };
-            let (country, ip, inferred) = if report.is_some() {
-                results.address(target)
-            } else {
-                (None, None, false)
             };
             let region = country
                 .as_ref()
@@ -1020,6 +1077,7 @@ fn target_from_service_name(name: &str) -> Option<Target> {
         "github" => Some(Target::GitHub),
         "youtube" => Some(Target::YouTube),
         "gemini" => Some(Target::Gemini),
+        "antigravity" => Some(Target::Antigravity),
         "netflix" => Some(Target::Netflix),
         "disney-plus" => Some(Target::Disney),
         "prime-video" => Some(Target::Prime),

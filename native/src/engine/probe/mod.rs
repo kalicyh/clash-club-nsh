@@ -36,6 +36,7 @@ pub enum Target {
     GitHub,
     YouTube,
     Gemini,
+    Antigravity,
     Netflix,
     Disney,
     Prime,
@@ -44,7 +45,7 @@ pub enum Target {
 }
 
 impl Target {
-    pub const SERVICES: [Self; 13] = [
+    pub const SERVICES: [Self; 14] = [
         Self::ChatGpt,
         Self::Claude,
         Self::Discord,
@@ -53,6 +54,7 @@ impl Target {
         Self::GitHub,
         Self::YouTube,
         Self::Gemini,
+        Self::Antigravity,
         Self::Netflix,
         Self::Disney,
         Self::Prime,
@@ -71,6 +73,7 @@ impl Target {
             Self::GitHub => "GitHub",
             Self::YouTube => "YouTube",
             Self::Gemini => "Gemini",
+            Self::Antigravity => "Antigravity",
             Self::Netflix => "Netflix",
             Self::Disney => "Disney+",
             Self::Prime => "Prime Video",
@@ -90,6 +93,7 @@ impl Target {
             Self::GitHub => "https://github.com/",
             Self::YouTube => "https://www.youtube.com/premium?hl=en",
             Self::Gemini => "https://gemini.google.com/",
+            Self::Antigravity => "https://daily-cloudcode-pa.googleapis.com/",
             Self::Netflix => "https://www.netflix.com/title/81280792",
             Self::Disney => "https://www.disneyplus.com/",
             Self::Prime => "https://www.primevideo.com/",
@@ -102,14 +106,25 @@ impl Target {
 
     fn limit(self) -> usize {
         match self {
-            Self::Google | Self::GitHub => 0,
+            Self::Google | Self::GitHub | Self::Antigravity => 0,
             Self::Exit
             | Self::Bilibili
             | Self::ChatGpt
             | Self::Claude
             | Self::Discord
             | Self::Spotify => 32 * 1024,
+            // Gemini's region marker sits past 800 KiB; Prime Video's can exceed 4 MiB.
+            // Both stop streaming early as soon as `stop_marker()` is matched.
+            Self::Gemini | Self::Prime => 8 * 1024 * 1024,
             _ => 512 * 1024,
+        }
+    }
+
+    fn stop_marker(self) -> Option<&'static [u8]> {
+        match self {
+            Self::Gemini => Some(b",2,1,200,\""),
+            Self::Prime => Some(b"\"currentTerritory\":\""),
+            _ => None,
         }
     }
 }
@@ -413,11 +428,24 @@ async fn request(
         None
     };
     let mut data = Vec::new();
-    while data.len() < target.limit() {
+    let limit = target.limit();
+    let marker = target.stop_marker();
+    while data.len() < limit {
         let Some(chunk) = response.chunk().await? else {
             break;
         };
-        data.extend_from_slice(&chunk[..chunk.len().min(target.limit() - data.len())]);
+        let prev = data.len();
+        data.extend_from_slice(&chunk[..chunk.len().min(limit - prev)]);
+        if let Some(needle) = marker {
+            let start = prev.saturating_sub(needle.len() + 16);
+            if let Some(pos) = data[start..]
+                .windows(needle.len())
+                .position(|w| w == needle)
+                && data.len() >= start + pos + needle.len() + 16
+            {
+                break;
+            }
+        }
     }
     let body = String::from_utf8_lossy(&data);
     let mut report =

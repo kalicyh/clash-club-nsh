@@ -234,6 +234,15 @@ pub(super) fn response(target: Target, status: u16, body: &str) -> Report {
         },
         ..Report::default()
     };
+    if target == Antigravity {
+        r.support = match status {
+            200..=299 | 401 | 403 | 404 => Reachable,
+            429 => Restricted,
+            451 => Unsupported,
+            _ => Failed,
+        };
+        return r;
+    }
     if !(200..300).contains(&status) {
         if body.contains("unsupported_country") || body.contains("unsupported_region") {
             r.support = Unsupported;
@@ -249,7 +258,7 @@ pub(super) fn response(target: Target, status: u16, body: &str) -> Report {
                 .unwrap_or_default();
         }
         Google if status == 204 => r.support = Available,
-        Google | GitHub => (),
+        Google | GitHub | Antigravity => (),
         ChatGpt | Claude | Discord => {
             let trace = |key: &str| body.lines().find_map(|l| l.strip_prefix(key));
             r.country = trace("loc=").and_then(country);
@@ -302,6 +311,8 @@ pub(super) fn response(target: Target, status: u16, body: &str) -> Report {
                 Some("CN" | "RU" | "BY" | "CU" | "IR" | "KP" | "SY")
             ) {
                 r.support = Unsupported;
+            } else if r.country.is_some() {
+                r.support = Available;
             }
         }
         Spotify => {

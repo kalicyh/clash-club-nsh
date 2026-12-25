@@ -23,6 +23,10 @@ pub fn releases_url() -> String {
     format!("https://github.com/{REPO}/releases/latest")
 }
 
+pub fn release_tag_url(tag: &str) -> String {
+    format!("https://github.com/{REPO}/releases/tag/{tag}")
+}
+
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub enum State {
     #[default]
@@ -32,10 +36,12 @@ pub enum State {
     Available {
         tag: String,
         size: u64,
+        notes: String,
     },
     Manual {
         tag: String,
         reason: String,
+        notes: String,
     },
     Downloading(u8),
     Staging,
@@ -47,6 +53,7 @@ pub enum State {
 struct Offer {
     tag: String,
     asset: Asset,
+    notes: String,
 }
 
 fn newer(url: &str, current: &str) -> Result<Option<Version>> {
@@ -68,9 +75,36 @@ fn archive(version: &Version, os: &str, arch: &str) -> String {
 
 enum Outcome {
     Current,
-    Manual(String, String),
+    Manual(String, String, String),
     Available(Offer),
     Ready(Ready),
+}
+
+async fn fetch_release_notes(client: &reqwest::Client, tag: &str) -> String {
+    let url = format!("https://api.github.com/repos/{REPO}/releases/tags/{tag}");
+    let Ok(resp) = client
+        .get(url)
+        .header("Accept", "application/vnd.github+json")
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+    else {
+        return String::new();
+    };
+    if !resp.status().is_success() {
+        return String::new();
+    }
+    let Ok(bytes) = resp.bytes().await else {
+        return String::new();
+    };
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return String::new();
+    };
+    let body = val["body"].as_str().unwrap_or_default().trim();
+    if body.is_empty() {
+        return String::new();
+    }
+    body.chars().take(8192).collect()
 }
 
 async fn check(data: PathBuf) -> Result<Outcome> {
@@ -91,14 +125,27 @@ async fn check(data: PathBuf) -> Result<Outcome> {
         return Ok(Outcome::Current);
     };
     let tag = format!("v{version}");
+    let notes = fetch_release_notes(&client, &tag).await;
     if let Err(e) = package::current(&data) {
-        return Ok(Outcome::Manual(tag, e.to_string()));
+        return Ok(Outcome::Manual(
+            tag,
+            format!("{e}。可查看更新说明或前往 GitHub 拉取源码自行编译。"),
+            notes,
+        ));
     }
     let name = archive(&version, env::consts::OS, env::consts::ARCH);
     Ok(
         match github::published_asset(&client, REPO, &tag, name).await {
-            Ok(asset) => Outcome::Available(Offer { tag, asset }),
-            Err(e) => Outcome::Manual(tag, e.to_string()),
+            Ok(asset) => Outcome::Available(Offer { tag, asset, notes }),
+            Err(_) => Outcome::Manual(
+                tag,
+                format!(
+                    "当前平台（{}/{}）暂无预编译安装包，可查看更新说明或前往 GitHub 拉取源码自行编译。",
+                    env::consts::OS,
+                    env::consts::ARCH
+                ),
+                notes,
+            ),
         },
     )
 }
@@ -190,11 +237,12 @@ impl Updater {
         self.job = None;
         match result {
             Ok(Outcome::Current) => State::Current,
-            Ok(Outcome::Manual(tag, reason)) => State::Manual { tag, reason },
+            Ok(Outcome::Manual(tag, reason, notes)) => State::Manual { tag, reason, notes },
             Ok(Outcome::Available(offer)) => {
                 let state = State::Available {
                     tag: offer.tag.clone(),
                     size: offer.asset.size,
+                    notes: offer.notes.clone(),
                 };
                 self.offer = Some(offer);
                 state
@@ -297,13 +345,15 @@ mod tests {
                     digest: None,
                     size: 42,
                 },
+                notes: "fix: demo".into(),
             }))
         }));
         assert_eq!(
             updater.next().await,
             State::Available {
                 tag: "v3.1.0".into(),
-                size: 42
+                size: 42,
+                notes: "fix: demo".into(),
             }
         );
         assert!(updater.validate("v3.1.0", tmp.path()).is_err());

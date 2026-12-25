@@ -1403,6 +1403,14 @@ fn UpdateFixture() -> impl IntoElement {
             s.receive(Event::AppUpdate(Update::Available {
                 tag: "v9.0.0".into(),
                 size: 512,
+                notes: "- fix: demo update note".into(),
+            }));
+        }))
+        .child(button("模拟无包平台更新", move || {
+            s.receive(Event::AppUpdate(Update::Manual {
+                tag: "v9.1.0".into(),
+                reason: "当前平台（macos/aarch64）暂无预编译安装包，可查看更新说明或前往 GitHub 拉取源码自行编译。".into(),
+                notes: "- feat: antigravity probe".into(),
             }));
         }))
         .child(button("模拟下载完成", move || {
@@ -1428,6 +1436,11 @@ fn update_status_shows_local_build_and_preserves_release_tag() -> Result<(), Str
     app.wait_for(&format!("当前版本 {}，暂无更新", crate::DISPLAY_VERSION))?;
     app.press("模拟发现更新")?;
     app.wait_for(&format!("{} → v9.0.0  ·  512 B", crate::DISPLAY_VERSION))?;
+    app.wait_for("- fix: demo update note")?;
+    app.press("稍后提醒")?;
+    app.press("模拟无包平台更新")?;
+    app.wait_for("前往 GitHub 发布页")?;
+    app.wait_for("- feat: antigravity probe")?;
     Ok(())
 }
 
@@ -3005,7 +3018,16 @@ fn ServiceLayoutFixture() -> impl IntoElement {
                 2 => assert_eq!(request.targets, [Spotify]),
                 3 => assert_eq!(
                     request.targets,
-                    [Discord, Bilibili, Google, Gemini, Disney, Prime, TikTok]
+                    [
+                        Discord,
+                        Bilibili,
+                        Google,
+                        Gemini,
+                        Antigravity,
+                        Disney,
+                        Prime,
+                        TikTok
+                    ]
                 ),
                 4 => assert_eq!(
                     request.targets,

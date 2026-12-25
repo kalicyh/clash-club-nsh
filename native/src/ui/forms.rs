@@ -38,6 +38,7 @@ pub(super) fn overlay(s: State, value: Panel) -> View {
         Panel::MeshField(_, field) => (field.title().into(), 510., 275.),
         Panel::MeshProxy(..) => ("前置代理".into(), 560., 590.),
         Panel::WebDav => ("WebDAV 设置".into(), 620., 540.),
+        Panel::AppUpdate => ("软件更新".into(), 580., 480.),
         Panel::UserAgent(id) => (
             if id.is_some() {
                 "编辑 User-Agent"
@@ -394,6 +395,7 @@ fn panel(s: State, panel: Panel, compact: Signal<bool>) -> View {
             rule_edits::connection_panel(s, book, connection)
         }
         Panel::Services => themes::service_panel(s),
+        Panel::AppUpdate => settings::update_modal(s),
         Panel::Provider(p) => activity::provider(s, p),
         Panel::RuleTools => activity::rule_tools(s),
         Panel::WebDav => webdav(s),

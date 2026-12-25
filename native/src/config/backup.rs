@@ -355,7 +355,7 @@ mod tests {
         d.catalog.control["mesh"] = json!({"tailscale":{"enable":true,"auth-key":"never-upload"}});
         d.catalog.control["mitm"] = json!({"enable":true,"scripts":["never-upload"]});
         d.catalog.app["autoStartCore"] = json!(false);
-        d.catalog.app["autoCheckUpdate"] = json!(true);
+        d.catalog.app["autoCheckUpdate"] = json!(false);
         d.catalog.app["mcpEnabled"] = json!(true);
         d.catalog.app["mcpToken"] = json!("omitted");
         d.save_indices(&old)?;
@@ -387,7 +387,7 @@ mod tests {
             false
         );
         assert_eq!(restored.catalog.app["mcpEnabled"], false);
-        assert_eq!(restored.catalog.app["autoCheckUpdate"], false);
+        assert_eq!(restored.catalog.app["autoCheckUpdate"], true);
         assert!(restored.catalog.app["mcpToken"].is_null());
         assert_eq!(restored.catalog.control["tun"]["enable"], false);
         assert_eq!(restored.compile(&ws)?["rules"][0], "MATCH,DIRECT");

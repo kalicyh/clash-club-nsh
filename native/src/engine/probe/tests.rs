@@ -248,6 +248,20 @@ fn trace_and_zone_take_only_the_service_reported_client_address() {
         response(Target::Google, 200, "login").support,
         Support::Reachable
     );
+    let gemini_cn = response(Target::Gemini, 200, r#"prefix,2,1,200,"CHN",suffix"#);
+    assert_eq!(gemini_cn.country.as_deref(), Some("CN"));
+    assert_eq!(gemini_cn.support, Support::Unsupported);
+    let gemini_jp = response(Target::Gemini, 200, r#"prefix,2,1,200,"JPN",suffix"#);
+    assert_eq!(gemini_jp.country.as_deref(), Some("JP"));
+    assert_eq!(gemini_jp.support, Support::Available);
+    assert_eq!(
+        response(Target::Antigravity, 404, "").support,
+        Support::Reachable
+    );
+    assert_eq!(
+        response(Target::Antigravity, 451, "").support,
+        Support::Unsupported
+    );
     assert_eq!(
         response(Target::GitHub, 200, "").support,
         Support::Reachable

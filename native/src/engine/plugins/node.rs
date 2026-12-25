@@ -17,7 +17,7 @@ pub fn builtins() -> Vec<NodePlugin> {
     vec![NodePlugin {
         id: BUILTIN_FULL.into(),
         name: "节点状态检测".into(),
-        description: "通过指定节点并行探测出口 IP、归属地、IPPure 纯净度与主流流媒体 / AI 解锁状态"
+        description: "通过指定节点并行探测出口 IP、归属地、IPPure 纯净度、Google 送中与主流流媒体 / AI（含 Antigravity）解锁状态"
             .into(),
         builtin: true,
         enabled: true,
@@ -208,14 +208,23 @@ async fn probe_services(rpc: &Rpc, proxy: &str) -> Result<Vec<ServiceProbeItem>>
         } else {
             String::new()
         };
+        let name = string(row, "name").to_owned();
+        let status_label = if (name == "gemini" || name == "youtube")
+            && code == "unsupported-region"
+            && region.eq_ignore_ascii_case("CN")
+        {
+            "已送中".to_owned()
+        } else {
+            label.to_owned()
+        };
         let ip = string(row, "ip")
             .parse::<std::net::IpAddr>()
             .map(|v| v.to_string())
             .unwrap_or_default();
         out.push(ServiceProbeItem {
-            name: string(row, "name").to_owned(),
+            name,
             status_code: code,
-            status_label: label.to_owned(),
+            status_label,
             region,
             delay_ms: row["delay"].as_i64().unwrap_or_default(),
             ip,
@@ -297,6 +306,113 @@ fn service_badges_and_rows(
     }
 }
 
+fn google_region_and_antigravity(
+    exit: Option<&NodeExitInfo>,
+    services: &[NodeServiceItem],
+) -> (Option<Badge>, Option<NodeServiceItem>) {
+    let find = |k: &str| services.iter().find(|s| s.name.eq_ignore_ascii_case(k));
+    let gemini = find("gemini");
+    let youtube = find("youtube");
+    let google = find("google");
+
+    let norm = |raw: &str| -> String {
+        match raw.trim().to_ascii_uppercase().as_str() {
+            "CHN" => "CN".into(),
+            "HKG" => "HK".into(),
+            "MAC" => "MO".into(),
+            "TWN" => "TW".into(),
+            "JPN" => "JP".into(),
+            "USA" => "US".into(),
+            other => other.to_owned(),
+        }
+    };
+
+    let gemini_region = gemini.map(|s| norm(&s.region)).unwrap_or_default();
+    let yt_region = youtube.map(|s| norm(&s.region)).unwrap_or_default();
+    let google_region = if !gemini_region.is_empty() {
+        gemini_region.clone()
+    } else {
+        yt_region.clone()
+    };
+    let is_cn = gemini_region == "CN" || yt_region == "CN";
+    let is_gemini_blocked =
+        gemini.is_some_and(|s| matches!(s.status_code.as_str(), "unsupported-region" | "blocked"));
+
+    let exit_country = exit
+        .and_then(|e| e.country.as_deref())
+        .map(norm)
+        .unwrap_or_default();
+
+    let badge = if is_cn {
+        Some(Badge {
+            label: "Google 已送中 (CN)".into(),
+            tone: BadgeTone::Danger,
+        })
+    } else if is_gemini_blocked {
+        Some(Badge {
+            label: if google_region.is_empty() {
+                "Google 地区受限".into()
+            } else {
+                format!("Google 地区受限 · {google_region}")
+            },
+            tone: BadgeTone::Danger,
+        })
+    } else if !google_region.is_empty() {
+        if !exit_country.is_empty() && exit_country != google_region {
+            Some(Badge {
+                label: format!("Google 归属漂移 · {google_region}"),
+                tone: BadgeTone::Warn,
+            })
+        } else {
+            Some(Badge {
+                label: format!("Google 未送中 · {google_region}"),
+                tone: BadgeTone::Good,
+            })
+        }
+    } else {
+        None
+    };
+
+    // Synthesize Antigravity status from Google reachability + Google GeoIP.
+    let antigravity = if services
+        .iter()
+        .any(|s| s.name.eq_ignore_ascii_case("antigravity"))
+    {
+        None
+    } else {
+        let delay_ms = gemini
+            .map(|s| s.delay_ms)
+            .filter(|&d| d > 0)
+            .or_else(|| google.map(|s| s.delay_ms).filter(|&d| d > 0))
+            .unwrap_or(0);
+        let (status_code, status_label) = if is_cn {
+            ("unsupported-region", "已送中")
+        } else if is_gemini_blocked {
+            ("unsupported-region", "地区受限")
+        } else if gemini.is_some_and(|s| s.status_code == "available")
+            || google.is_some_and(|s| s.status_code == "available")
+        {
+            ("available", "可用")
+        } else if gemini.is_some_and(|s| s.status_code == "timeout")
+            || google.is_some_and(|s| s.status_code == "timeout")
+        {
+            ("timeout", "超时")
+        } else {
+            ("failed", "失败")
+        };
+        Some(NodeServiceItem {
+            name: "antigravity".into(),
+            status_code: status_code.into(),
+            status_label: status_label.into(),
+            region: google_region,
+            ip: String::new(),
+            delay_ms,
+        })
+    };
+
+    (badge, antigravity)
+}
+
 pub async fn run(rpc: &Rpc, plugin: &NodePlugin, proxy: &str) -> Result<NodePluginResult> {
     ensure!(!proxy.trim().is_empty(), "请选择有效的代理节点");
     match plugin.id.as_str() {
@@ -315,7 +431,7 @@ pub async fn run(rpc: &Rpc, plugin: &NodePlugin, proxy: &str) -> Result<NodePlug
                     None
                 }
             };
-            let services = match svc_res {
+            let mut services = match svc_res {
                 Ok(items) => {
                     service_badges_and_rows(&items, &mut badges, &mut rows);
                     items.iter().map(ServiceProbeItem::to_item).collect()
@@ -325,6 +441,16 @@ pub async fn run(rpc: &Rpc, plugin: &NodePlugin, proxy: &str) -> Result<NodePlug
                     Vec::new()
                 }
             };
+            if !services.is_empty() {
+                let (geo_badge, ag_item) =
+                    google_region_and_antigravity(exit_info.as_ref(), &services);
+                if let Some(badge) = geo_badge {
+                    badges.insert(0, badge);
+                }
+                if let Some(ag) = ag_item {
+                    services.push(ag);
+                }
+            }
             ensure!(!rows.is_empty(), "节点状态检测未返回任何结果");
             Ok(NodePluginResult {
                 plugin_id: plugin.id.clone(),
@@ -558,5 +684,46 @@ defineNodePlugin({
         assert_eq!(out["title"], "出口摘要");
         assert_eq!(out["rows"][1], json!(["IP", "203.0.113.9"]));
         Ok(())
+    }
+
+    #[test]
+    fn google_geo_badge_detects_cn_and_synthesizes_antigravity() {
+        let exit = NodeExitInfo {
+            ip: "187.33.153.196".into(),
+            secondary_ipv6: None,
+            country: Some("ES".into()),
+            region: None,
+            city: None,
+            network: None,
+            risk: None,
+            delay_ms: 200,
+            chains: String::new(),
+        };
+        let services = vec![
+            NodeServiceItem {
+                name: "gemini".into(),
+                status_code: "unsupported-region".into(),
+                status_label: "已送中".into(),
+                region: "CN".into(),
+                ip: String::new(),
+                delay_ms: 500,
+            },
+            NodeServiceItem {
+                name: "google".into(),
+                status_code: "available".into(),
+                status_label: "可用".into(),
+                region: String::new(),
+                ip: String::new(),
+                delay_ms: 300,
+            },
+        ];
+        let (badge, ag) = google_region_and_antigravity(Some(&exit), &services);
+        let badge = badge.expect("badge");
+        assert_eq!(badge.label, "Google 已送中 (CN)");
+        assert_eq!(badge.tone, BadgeTone::Danger);
+        let ag = ag.expect("antigravity");
+        assert_eq!(ag.name, "antigravity");
+        assert_eq!(ag.status_label, "已送中");
+        assert_eq!(ag.region, "CN");
     }
 }

@@ -67,6 +67,7 @@ pub(super) enum Panel {
         Arc<activity::ConnectionDetail>,
     ),
     Services,
+    AppUpdate,
     Provider(Provider),
     RuleTools,
     WebDav,
@@ -96,6 +97,7 @@ pub(crate) struct State {
     pub(super) connection_owner: activity::owners::Selection,
     pub status: Signal<Option<Status>>,
     pub app_update: Signal<UpdateState>,
+    prompted_update: Signal<Option<String>>,
     pub approval: Signal<Option<(u64, String)>>,
     pub offline: Signal<bool>,
     pub busy: Signal<bool>,
@@ -176,6 +178,7 @@ impl State {
             connection_owner: activity::owners::Selection::new(),
             status: live(None),
             app_update: signal(UpdateState::Idle),
+            prompted_update: signal(None),
             approval: signal(None),
             offline: signal(false),
             busy: signal(false),
@@ -570,11 +573,20 @@ impl State {
             Event::ThemePreview(plugin) => themes::preview(self, plugin),
             Event::AppUpdate(state) => {
                 if let UpdateState::Available { tag, .. } | UpdateState::Manual { tag, .. } = &state
-                    && self.page.get_untracked() != Page::Settings
-                    && self.panel.with_untracked(Option::is_none)
-                    && self.notice.with_untracked(Option::is_none)
                 {
-                    self.notify(format!("发现新版本 {tag}，请到「应用设置 → 软件更新」查看"));
+                    let already = self
+                        .prompted_update
+                        .with_untracked(|last| last.as_deref() == Some(tag.as_str()));
+                    if !already {
+                        self.prompted_update.set(Some(tag.clone()));
+                        if self.panel.with_untracked(Option::is_none) {
+                            self.panel.set(Some(Panel::AppUpdate));
+                        } else if self.notice.with_untracked(Option::is_none) {
+                            self.notify(format!(
+                                "发现新版本 {tag}，请到「应用设置 → 软件更新」查看"
+                            ));
+                        }
+                    }
                 }
                 self.app_update.set(state);
             }

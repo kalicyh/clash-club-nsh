@@ -126,7 +126,7 @@ fn node_plugins_tab(s: State) -> View {
                     .gap(px(4.))
                     .child(heading("右键节点插件"))
                     .child(secondary(
-                        "在「代理组」页面右键任意节点，即可快速调用已启用的插件探测出口纯净度、流媒体解锁或运行自定义 JS 脚本。",
+                        "在「代理组」页面右键任意节点，即可快速调用已启用的插件探测出口纯净度、Google 送中与流媒体解锁。支持点击导入或直接拖入 .js 脚本。",
                     )),
             )
             .child(
@@ -348,7 +348,7 @@ fn provider_plugins_tab(s: State) -> View {
                     .gap(px(4.))
                     .child(heading("机场插件（内置 + cpx-plugin/2）"))
                     .child(secondary(
-                        "内置 MESL 临时订阅刷新插件，同时支持导入服务商分发的 .cpx 描述文件进行 OAuth + Ed25519 订阅同步。",
+                        "内置 MESL 临时订阅刷新插件，同时支持点击导入或直接拖入服务商分发的 .cpx 描述文件进行 OAuth + Ed25519 订阅同步。",
                     )),
             )
             .child(
@@ -382,8 +382,23 @@ fn provider_plugins_tab(s: State) -> View {
         .child(list)
 }
 
+fn paths_from_uris(uris: &[String]) -> Vec<std::path::PathBuf> {
+    uris.iter()
+        .filter_map(|uri| {
+            url::Url::parse(uri)
+                .ok()
+                .and_then(|u| u.to_file_path().ok())
+                .or_else(|| {
+                    let p = std::path::PathBuf::from(uri);
+                    p.is_absolute().then_some(p)
+                })
+        })
+        .collect()
+}
+
 pub(super) fn page(s: State) -> View {
     let tab = s.plugins_tab;
+    let dragging = signal(false);
     let switcher = row()
         .gap(px(6.))
         .p(px(4.))
@@ -414,19 +429,73 @@ pub(super) fn page(s: State) -> View {
                 ),
         );
 
-    scrolled(
+    let drop_banner = dynamic(move || {
+        if !dragging.get() {
+            return view();
+        }
         view()
-            .p(px(18.))
-            .gap(px(14.))
-            .child(row().child(switcher).child(spacer()))
-            .child(dynamic(move || {
-                if tab.get() == 0 {
-                    node_plugins_tab(s)
-                } else {
-                    provider_plugins_tab(s)
+            .px(px(14.))
+            .py(px(10.))
+            .rounded(px(10.))
+            .bg(tint())
+            .border_1()
+            .border_color(accent())
+            .child(
+                label("松开鼠标以导入插件（自动识别 .js 节点插件 / .cpx 机场插件）")
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(accent()),
+            )
+    });
+
+    view()
+        .flex_1()
+        .min_h(px(0.))
+        .on_file_drag_enter(move || dragging.set(true))
+        .on_file_drag_leave(move || dragging.set(false))
+        .on_file_drop(move |ev: &nsh_core::prelude::FileDropEvent| {
+            dragging.set(false);
+            if s.busy.get_untracked() {
+                return;
+            }
+            let paths = paths_from_uris(&ev.uris);
+            let mut imported = 0usize;
+            for path in paths {
+                let ext = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(str::to_ascii_lowercase);
+                match ext.as_deref() {
+                    Some("js") => {
+                        tab.set(0);
+                        s.send(Action::Plugin(PluginAction::ImportNodePlugin(path)));
+                        imported += 1;
+                    }
+                    Some("cpx") => {
+                        tab.set(1);
+                        s.send(Action::Plugin(PluginAction::ImportProvider(path)));
+                        imported += 1;
+                    }
+                    _ => {}
                 }
-            })),
-    )
+            }
+            if imported == 0 {
+                s.error("仅支持拖入 .js 节点插件或 .cpx 机场插件文件".into());
+            }
+        })
+        .child(scrolled(
+            view()
+                .p(px(18.))
+                .gap(px(14.))
+                .child(row().child(switcher).child(spacer()))
+                .child(drop_banner)
+                .child(dynamic(move || {
+                    if tab.get() == 0 {
+                        node_plugins_tab(s)
+                    } else {
+                        provider_plugins_tab(s)
+                    }
+                })),
+        ))
 }
 
 pub(super) fn loading_panel(
@@ -473,6 +542,13 @@ pub(super) fn result_panel(s: State, result: Arc<NodePluginResult>) -> View {
         let mut section = view().flex_1().min_h(px(0.)).gap(px(10.));
         if let Some(exit) = &result.exit {
             section = section.child(themes::node_exit_summary(exit));
+        }
+        if !result.badges.is_empty() {
+            let mut badges_row = row().gap(px(6.)).flex_wrap();
+            for b in &result.badges {
+                badges_row = badges_row.child(badge_view(b.label.clone(), b.tone));
+            }
+            section = section.child(badges_row);
         }
         section.child(themes::node_service_table(
             &result.services,

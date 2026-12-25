@@ -806,22 +806,28 @@ fn login(s: State) -> View {
 }
 
 pub(super) fn updates(s: State) -> View {
-    use crate::engine::update::{State as Update, releases_url};
+    use crate::engine::update::{State as Update, release_tag_url, releases_url};
     section("软件更新")
-        .child(flag(s, "启动时检查更新", "每次启动仅检查一次 GitHub 正式版，不自动下载", "autoCheckUpdate", true))
+        .child(flag(s, "启动时检查更新", "每次启动自动检查一次 GitHub 正式版，发现新版本弹窗提示，不自动下载", "autoCheckUpdate", true))
         .child(dynamic(move || {
             let state = s.app_update.get();
             let message = match &state {
                 Update::Idle => format!("当前版本 {DISPLAY_VERSION}"),
                 Update::Checking => "正在检查 GitHub 发布页…".to_owned(),
                 Update::Current => format!("当前版本 {DISPLAY_VERSION}，暂无更新"),
-                Update::Available { tag, size } => format!("{DISPLAY_VERSION} → {tag}  ·  {}", bytes(*size)),
-                Update::Manual { tag, reason } => format!("发现 {tag}。{reason}"),
+                Update::Available { tag, size, .. } => format!("{DISPLAY_VERSION} → {tag}  ·  {}", bytes(*size)),
+                Update::Manual { tag, reason, .. } => format!("发现 {tag}。{reason}"),
                 Update::Downloading(percent) => format!("正在下载更新  {percent}%"),
                 Update::Staging => "校验已通过，正在准备安装…".to_owned(),
                 Update::Ready(tag) => format!("{tag} 已就绪"),
                 Update::Installing => "正在停止内核并安装更新…".to_owned(),
                 Update::Failed(reason) => format!("更新失败。{reason}"),
+            };
+            let target_url = match &state {
+                Update::Available { tag, .. } | Update::Manual { tag, .. } | Update::Ready(tag) => {
+                    release_tag_url(tag)
+                }
+                _ => releases_url(),
             };
             let color = if matches!(state, Update::Failed(_)) { danger() } else { ink() };
             let mut actions = row().flex_wrap();
@@ -847,20 +853,190 @@ pub(super) fn updates(s: State) -> View {
                     if matches!(state, Update::Available { .. }) {
                         actions = actions.child(primary_button("下载更新", move || s.send(Action::DownloadAppUpdate)));
                     }
+                    if matches!(state, Update::Available { .. } | Update::Manual { .. }) {
+                        actions = actions.child(button("查看更新说明", move || {
+                            s.panel.set(Some(Panel::AppUpdate));
+                        }));
+                    }
                     actions = actions.child(button("检查更新", move || s.send(Action::CheckAppUpdate)));
                 }
             }
             view().gap_2()
                 .child(label(message).text_color(color))
                 .child(actions.child(button("GitHub 发布页", move || {
+                    let url = target_url.clone();
                     spawn(async move {
-                        let url = releases_url();
                         if !open_url(url.clone()).await {
                             s.error(format!("无法打开浏览器，请访问 {url}"));
                         }
                     });
                 })))
         }))
+}
+
+pub(super) fn update_modal(s: State) -> View {
+    use crate::engine::update::{State as Update, release_tag_url, releases_url};
+    let state_title = computed(move || match s.app_update.get() {
+        Update::Available { tag, .. } | Update::Manual { tag, .. } => format!("发现新版本 {tag}"),
+        Update::Ready(tag) => format!("{tag} 已就绪"),
+        _ => "软件更新".into(),
+    });
+
+    let body = dynamic_view(move || {
+        let state = s.app_update.get();
+        let (summary, notes, target_url, is_error) = match &state {
+            Update::Available { tag, size, notes } => (
+                format!("{DISPLAY_VERSION} → {tag}  ·  {}", bytes(*size)),
+                notes.clone(),
+                release_tag_url(tag),
+                false,
+            ),
+            Update::Manual { tag, reason, notes } => (
+                format!("{DISPLAY_VERSION} → {tag}\n{reason}"),
+                notes.clone(),
+                release_tag_url(tag),
+                false,
+            ),
+            Update::Downloading(percent) => (
+                format!("正在下载更新  {percent}%"),
+                String::new(),
+                releases_url(),
+                false,
+            ),
+            Update::Staging => (
+                "校验已通过，正在准备安装…".into(),
+                String::new(),
+                releases_url(),
+                false,
+            ),
+            Update::Ready(tag) => (
+                format!("{tag} 下载并校验完成，可以开始安装。"),
+                String::new(),
+                release_tag_url(tag),
+                false,
+            ),
+            Update::Installing => (
+                "正在停止内核并安装更新…".into(),
+                String::new(),
+                releases_url(),
+                false,
+            ),
+            Update::Failed(reason) => (
+                format!("更新失败。{reason}"),
+                String::new(),
+                releases_url(),
+                true,
+            ),
+            Update::Checking => (
+                "正在检查 GitHub 发布页…".into(),
+                String::new(),
+                releases_url(),
+                false,
+            ),
+            Update::Current => (
+                format!("当前版本 {DISPLAY_VERSION}，已是最新"),
+                String::new(),
+                releases_url(),
+                false,
+            ),
+            Update::Idle => (
+                format!("当前版本 {DISPLAY_VERSION}"),
+                String::new(),
+                releases_url(),
+                false,
+            ),
+        };
+
+        let mut actions = row().gap(px(8.)).justify_end().flex_wrap();
+        match &state {
+            Update::Available { .. } => {
+                let url = target_url.clone();
+                actions = actions
+                    .child(button("稍后提醒", move || s.close()))
+                    .child(button("GitHub 发布页", move || {
+                        let url = url.clone();
+                        spawn(async move {
+                            if !open_url(url.clone()).await {
+                                s.error(format!("无法打开浏览器，请访问 {url}"));
+                            }
+                        });
+                    }))
+                    .child(primary_button("下载更新", move || {
+                        s.send(Action::DownloadAppUpdate);
+                    }));
+            }
+            Update::Manual { .. } => {
+                let url = target_url.clone();
+                actions =
+                    actions
+                        .child(button("稍后提醒", move || s.close()))
+                        .child(primary_button("前往 GitHub 发布页", move || {
+                            let url = url.clone();
+                            spawn(async move {
+                                if !open_url(url.clone()).await {
+                                    s.error(format!("无法打开浏览器，请访问 {url}"));
+                                }
+                            });
+                        }));
+            }
+            Update::Checking | Update::Downloading(_) | Update::Staging => {
+                actions = actions
+                    .child(button("后台进行", move || s.close()))
+                    .child(button("取消更新", move || {
+                        s.send(Action::CancelAppUpdate);
+                    }));
+            }
+            Update::Ready(tag) => {
+                let tag = tag.clone();
+                let (button_text, title, detail) = if cfg!(target_os = "macos") {
+                    (
+                        "打开安装器",
+                        format!("安装 {tag} 并退出"),
+                        "应用会关闭自己设置的系统代理、停止内核并退出。请在 macOS 安装器中完成更新，然后重新打开 Clash Club。订阅与设置会保留。",
+                    )
+                } else {
+                    (
+                        "安装并重启",
+                        format!("安装 {tag} 并重启"),
+                        "安装时会关闭系统代理并停止内核，连接将中断。订阅与设置会保留，重启后按启动设置运行内核。",
+                    )
+                };
+                actions = actions.child(button("稍后安装", move || s.close())).child(
+                    primary_button(button_text, move || {
+                        s.confirm(title.clone(), detail, Action::InstallAppUpdate(tag.clone()));
+                    })
+                    .disabled(move || s.busy.get()),
+                );
+            }
+            Update::Installing => {}
+            _ => {
+                actions = actions.child(button("关闭", move || s.close()));
+            }
+        }
+
+        let mut content = view().flex_1().min_h(px(0.)).gap(px(12.)).child(
+            label(summary)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if is_error { danger() } else { ink() }),
+        );
+
+        if !notes.is_empty() {
+            content = content.child(
+                card().flex_1().min_h(px(120.)).p(px(12.)).child(scrolled(
+                    view()
+                        .gap(px(6.))
+                        .child(secondary("更新日志").text_size(px(12.)))
+                        .child(label(notes).text_size(px(12.5))),
+                )),
+            );
+        } else {
+            content = content.child(spacer());
+        }
+
+        content.child(actions)
+    });
+
+    forms::content(s, state_title.get_untracked(), view(), body)
 }
 
 pub(super) fn appearance(s: State) -> View {

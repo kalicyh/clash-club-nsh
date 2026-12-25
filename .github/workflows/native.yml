@@ -113,6 +113,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - *checkout
       - uses: actions/download-artifact@v8
         with:
           name: clash-club-windows-x64
@@ -141,10 +142,51 @@ jobs:
             throw 'The tag no longer points to the build commit'
           }
           $repo = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY"
+
+          # Find the latest actually published stable GitHub Release (skipping failed/unpublished tags).
+          $prevTag = (gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=50" --jq "[.[] | select(.draft == false and .prerelease == false and .tag_name != `"$tag`")][0].tag_name // empty" | Out-String).Trim()
+          $hasPrev = $false
+          if ($prevTag) {
+            git rev-parse --verify "refs/tags/$prevTag^{commit}" 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) { $hasPrev = $true }
+          }
+
+          $changelog = ''
+          $skippedNote = ''
+          $compareLine = ''
+          if ($hasPrev) {
+            $commits = git log --no-merges --max-count=100 --pretty=format:'- `%h` %s (%an)' "$prevTag..$env:GITHUB_SHA"
+            if (-not $commits) {
+              $commits = git log --max-count=30 --pretty=format:'- `%h` %s (%an)' "$prevTag..$env:GITHUB_SHA"
+            }
+            $changelog = ($commits -join "`n")
+            $skipped = git tag --merged $env:GITHUB_SHA --no-merged $prevTag 'v*' | Where-Object { $_ -and $_ -cne $tag }
+            if ($skipped) {
+              $skippedNote = "`n> 已合并此前未成功发布的中间标签变更：$($skipped -join ', ')`n"
+            }
+            $compareLine = "`n**完整变更对比**：[$prevTag...$tag]($repo/compare/$prevTag...$tag)"
+          } else {
+            $commits = git log --no-merges --max-count=30 --pretty=format:'- `%h` %s (%an)' $env:GITHUB_SHA
+            $changelog = ($commits -join "`n")
+          }
+          if (-not $changelog) {
+            $changelog = '- 无新增提交记录'
+          }
+          $shortSha = $env:GITHUB_SHA.Substring(0, 7)
+          $rangeTitle = if ($hasPrev) { "更新内容（自 $prevTag 以来）" } else { '更新内容' }
+
           $notes = @"
           [下载 Windows x64 安装程序]($repo/releases/download/$tag/$installer)
 
           双击安装程序即可安装 Clash Club，内置 Concord。升级前请从托盘退出旧版。
-          ZIP 供应用内更新和免安装使用。两个文件均附同名 SHA-256 校验文件。[安装与迁移]($repo/blob/$env:GITHUB_SHA/native/README.md)
+          ZIP 供应用内更新和免安装使用，两个文件均附同名 SHA-256 校验文件。
+          macOS / Linux 等暂无预编译包的平台可拉取标签 ``$tag`` 自行编译：[安装与编译指南]($repo/blob/$env:GITHUB_SHA/native/README.md)
+
+          ### $rangeTitle
+          $skippedNote
+          $changelog
+          $compareLine
+
+          **构建提交**：[``$shortSha``]($repo/commit/$env:GITHUB_SHA)
           "@
           gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --verify-tag --title "Clash Club $tag" --notes $notes
