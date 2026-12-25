@@ -269,7 +269,7 @@ fn app_updates_are_available_in_settings() -> Result<(), String> {
     app.wait_for("停止内核")?;
     app.press("label:应用设置")?;
     app.wait_for("软件更新")?;
-    app.wait_for("启动时检查更新")?;
+    app.wait_for("检查更新")?;
     app.wait_for("GitHub 发布页")?;
     app.wait_for(&format!("当前版本 {}", crate::DISPLAY_VERSION))?;
     app.wait_for(&format!("Clash Club   {}", crate::DISPLAY_VERSION))?;
@@ -2433,7 +2433,7 @@ fn sunset_preview_keeps_navigation_and_services_in_view() -> Result<(), String> 
         app.press("label:主题商店")?;
         app.press("label:预览主题 日落橘猫")?;
         app.wait_for("正在预览 · 日落橘猫")?;
-        app.wait_for("label:查看 Discord 服务状态")?;
+        app.wait_for("label:查看 Gemini 服务状态")?;
         assert!(app.shows("运行中") && app.shows("Example A"));
         assert!(app.screen().press_target("Example A")?.is_none());
         assert!(app.screen().press_target("运行中")?.is_some());
@@ -2446,7 +2446,7 @@ fn sunset_preview_keeps_navigation_and_services_in_view() -> Result<(), String> 
         assert!(!app.shows("label:选择 Test group · Example D"));
         for (w, h) in [(892., 600.), (1050., 600.), (1120., 740.), (1586., 992.)] {
             app.set_viewport(size(px(w), px(h)))?;
-            app.wait_for("label:查看 Discord 服务状态")?;
+            app.wait_for("label:查看 Gemini 服务状态")?;
             let visible = |query: &str| -> Result<_, String> {
                 let item = app
                     .screen()
@@ -2463,8 +2463,8 @@ fn sunset_preview_keeps_navigation_and_services_in_view() -> Result<(), String> 
             let toggle = visible("label:切换虚拟网卡")?;
             let active = visible("label:查看全部节点")?;
             let meter = visible("label:查看下载详情")?;
-            let node = visible("label:查看 Discord 服务状态")?;
-            let delay = visible("label:查看 Bilibili 服务状态")?;
+            let node = visible("label:查看 Gemini 服务状态")?;
+            let delay = visible("label:查看 Claude 服务状态")?;
             let apply = visible("使用主题")?;
             assert!(
                 nav.origin.y.0 < 58.

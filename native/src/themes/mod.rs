@@ -271,13 +271,16 @@ impl Plugin {
             ("example.sunset", "1.5.0") => &[
                 "0927e5afd3f0f9c37e82a737e07bb2ec42c439e4a2e3b14ab065918fdc6fcb0c",
                 "72edc3e750aa9568f5df71d7e532d645413708f9a854e59fc3fbcbdd11c27de1",
+                "9215bba0cb29c6158fc5a5d34f5a708c9cb667d2d529ad3a4cf00504ef112045",
             ],
-            ("example.sunset", "1.4.1") => {
-                &["4427e50afc2b098f3816dac2b9f8f42d6a860df9d1175ec436b2ffd5e10a19e9"]
-            }
-            ("example.sunset", "1.4.0") => {
-                &["82de6dad0a794ec720831710cef2d866c8d0707dea848fac82a5a5508d3726e6"]
-            }
+            ("example.sunset", "1.4.1") => &[
+                "4427e50afc2b098f3816dac2b9f8f42d6a860df9d1175ec436b2ffd5e10a19e9",
+                "ce1803482ab535a219e2318783061345347201c9850f147051d44bbff7ca5e02",
+            ],
+            ("example.sunset", "1.4.0") => &[
+                "82de6dad0a794ec720831710cef2d866c8d0707dea848fac82a5a5508d3726e6",
+                "030c49989a04e9a08541900eef2ff4a4f96d65159710340470f1e7aba8cabcdd",
+            ],
             _ => return Ok(false),
         };
         let hash: String = digest(&SHA256, &serde_json::to_vec(self)?)

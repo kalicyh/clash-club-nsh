@@ -102,7 +102,10 @@ async fn expanding_the_dashboard_shares_four_probe_slots() -> Result<()> {
     let (mut next, _) = timeout(Duration::from_secs(2), listener.accept()).await??;
     let mut line = String::new();
     BufReader::new(&mut next).read_line(&mut line).await?;
-    assert_eq!(line, "CONNECT www.google.com:443 HTTP/1.1\r\n");
+    assert_eq!(
+        line,
+        "CONNECT daily-cloudcode-pa.googleapis.com:443 HTTP/1.1\r\n"
+    );
     worker.cancel();
     Ok(())
 }
