@@ -1286,7 +1286,7 @@ fn proxy_progress_keeps_routes_browsable_and_ignores_stale_tickets() -> Result<(
     app.wait_for("就绪")?;
     app.wait_for("Example A")?;
     assert!(app.screen().press_target("Example A")?.is_none());
-    assert!(app.screen().press_target("就绪")?.is_none());
+    assert!(app.screen().press_target("就绪")?.is_some());
     app.press(toggle)?;
     app.wait_for("启用端口")?;
     let route = "label:查看全部节点";
