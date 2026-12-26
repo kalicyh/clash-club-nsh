@@ -16,8 +16,8 @@ const native = fileURLToPath(new URL('../native/', import.meta.url))
 const worker = join(native, 'worker')
 const target = join(native, 'target')
 const upstream = join(target, 'concord-upstream.git')
-const sourceRepository = 'kalicyh/concord'
-const revision = 'eb1ee878a466212c0c0fd7795dd2a3d438b50596'
+const sourceRepository = 'concord-net/concord'
+const revision = '7305c410cbba7d09e75aef7f9e74c8cf85f375c3'
 const manifest = JSON.parse(readFileSync(new URL('./native-concord.json', import.meta.url), 'utf8'))
 
 function digest(bytes) {
@@ -74,16 +74,24 @@ export function buildConcordWorker(arch = process.arch, test = false) {
   if (process.platform !== 'darwin' || arch !== process.arch)
     throw new Error('Build the Concord worker on the target Mac architecture')
   const cwd = prepareSource()
+  const hasGo = spawnSync(process.env.GO || 'go', ['version'], { stdio: 'ignore' }).status === 0
   const env = {
     ...process.env,
     CARGO_PROFILE_RELEASE_LTO: 'off',
     CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '8',
-    CONCORD_MACOS_INFO_PLIST: join(worker, 'Info.plist'),
-    CONCORD_TSNET_SHA256: manifest.targets['darwin-' + arch].librarySha256
+    CONCORD_MACOS_INFO_PLIST: join(worker, 'Info.plist')
   }
-  // Use the exact upstream tsnet dylib checked by sidecars(), not a local Go build.
   delete env.CONCORD_DIST_RELEASE
-  delete env.CONCORD_TSNET_REQUIRED
+  if (hasGo) {
+    // Build the matching tsnet dylib from the same Concord revision so its
+    // netmap digest fields (exit_wanted, hosted_addrs) stay in sync.
+    env.CONCORD_TSNET_REQUIRED = '1'
+    delete env.CONCORD_TSNET_SHA256
+  } else {
+    // Fall back to the pinned upstream tsnet dylib when Go is unavailable.
+    env.CONCORD_TSNET_SHA256 = manifest.targets['darwin-' + arch].librarySha256
+    delete env.CONCORD_TSNET_REQUIRED
+  }
   const toolchain = env.RUSTUP_TOOLCHAIN || 'stable'
   const rustup =
     spawnSync('rustup', ['which', '--toolchain', toolchain, 'cargo'], { stdio: 'ignore' })
@@ -147,11 +155,27 @@ export function buildConcordWorker(arch = process.arch, test = false) {
     '-l',
     'objc'
   )
-  const binary = messages
+  const parsed = messages
     .trim()
     .split('\n')
     .map((line) => JSON.parse(line))
-    .find((m) => m.reason === 'compiler-artifact' && m.target.name === 'concord' && m.executable)
+  const binary = parsed.find(
+    (m) => m.reason === 'compiler-artifact' && m.target.name === 'concord' && m.executable
+  )
   if (!binary) throw new Error('Missing macOS Concord worker executable')
-  return binary.executable
+  let library = null
+  if (hasGo) {
+    const tsnetBuild = parsed.find(
+      (m) =>
+        m.reason === 'build-script-executed' &&
+        typeof m.package_id === 'string' &&
+        m.package_id.includes('concord-tsnet') &&
+        m.out_dir
+    )
+    const builtLibrary = tsnetBuild && join(tsnetBuild.out_dir, 'libconcord_tsnet.dylib')
+    if (!builtLibrary || !existsSync(builtLibrary))
+      throw new Error('Missing locally built libconcord_tsnet.dylib from concord-tsnet')
+    library = builtLibrary
+  }
+  return { executable: binary.executable, library }
 }

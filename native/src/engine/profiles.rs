@@ -207,40 +207,62 @@ impl Inspector {
     async fn inspect(&self, text: &str) -> Result<String> {
         let cfg = config::parse(text)?;
         config::validate_profile(&cfg)?;
-        let (summary, document) = self.preview_document(text).await?;
-        let read = config::parse(&document)?;
-        let mut note = format!(
-            "节点 {} 个，代理组 {} 个，规则 {} 条，MATCH {} 条",
-            array(&summary, "proxies").len(),
-            array(&summary, "proxyGroups").len(),
-            summary["rules"],
-            array(&summary, "matchRules").len()
-        );
-        for (key, field, title) in [
-            ("proxies", "proxies", "节点"),
-            ("proxy-groups", "proxyGroups", "代理组"),
-        ] {
-            if array(&cfg, key)
-                .iter()
-                .map(|v| (string(v, "name"), string(v, "type")))
-                .ne(array(&summary, field)
+        let mut note = if self.rpc.supports("profile.preview") {
+            let (summary, document) = self.preview_document(text).await?;
+            let read = config::parse(&document)?;
+            let mut note = format!(
+                "节点 {} 个，代理组 {} 个，规则 {} 条，MATCH {} 条",
+                array(&summary, "proxies").len(),
+                array(&summary, "proxyGroups").len(),
+                summary["rules"],
+                array(&summary, "matchRules").len()
+            );
+            for (key, field, title) in [
+                ("proxies", "proxies", "节点"),
+                ("proxy-groups", "proxyGroups", "代理组"),
+            ] {
+                if array(&cfg, key)
                     .iter()
-                    .map(|v| (string(v, "name"), string(v, "type"))))
-            {
-                note.push_str(&format!("\n{title}名称或类型与内核解析结果不同"));
+                    .map(|v| (string(v, "name"), string(v, "type")))
+                    .ne(array(&summary, field)
+                        .iter()
+                        .map(|v| (string(v, "name"), string(v, "type"))))
+                {
+                    note.push_str(&format!("\n{title}名称或类型与内核解析结果不同"));
+                }
             }
-        }
-        let changed = cfg
-            .as_object()
-            .unwrap()
-            .iter()
-            .filter(|(k, v)| read[*k] != **v)
-            .count();
-        if changed != 0 {
-            note.push_str(&format!(
-                "\n内核规范化后有 {changed} 个顶层字段与原文不同，原文保留"
-            ));
-        }
+            let changed = cfg
+                .as_object()
+                .unwrap()
+                .iter()
+                .filter(|(k, v)| read[*k] != **v)
+                .count();
+            if changed != 0 {
+                note.push_str(&format!(
+                    "\n内核规范化后有 {changed} 个顶层字段与原文不同，原文保留"
+                ));
+            }
+            note
+        } else {
+            self.validate(text).await?;
+            let rules = array(&cfg, "rules");
+            let matches = rules
+                .iter()
+                .filter(|r| {
+                    r.as_str().is_some_and(|s| {
+                        let s = s.trim_start();
+                        s.starts_with("MATCH,") || s.eq_ignore_ascii_case("MATCH")
+                    })
+                })
+                .count();
+            format!(
+                "节点 {} 个，代理组 {} 个，规则 {} 条，MATCH {} 条",
+                array(&cfg, "proxies").len(),
+                array(&cfg, "proxy-groups").len(),
+                rules.len(),
+                matches
+            )
+        };
         let issues = self.preflight(&cfg).await?;
         if !issues.is_empty() {
             note.push('\n');
@@ -281,8 +303,18 @@ impl Inspector {
                 ),
             ));
         }
-        let (_, text) = self.preview_document(text).await?;
-        config::validate_profile(&config::parse(&text)?)?;
+        let text = if self.rpc.supports("profile.preview") {
+            let (_, text) = self.preview_document(text).await?;
+            config::validate_profile(&config::parse(&text)?)?;
+            text
+        } else {
+            let cfg = config::parse(text)?;
+            config::validate_profile(&cfg)?;
+            self.validate(text).await?;
+            let out = yaml(&cfg)?;
+            check_size(&out)?;
+            out
+        };
         Ok((text, "已导出展开后的订阅 YAML".into()))
     }
 }

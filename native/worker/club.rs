@@ -56,7 +56,7 @@ fn plan(options: &TunOptions) -> Value {
         name: String::new(),
         index: 0,
     };
-    let plan = plan_desktop(Os::MacOs, options, &iface);
+    let plan = plan_desktop(Os::Mac, options, &iface);
     for warning in plan.warnings {
         tracing::warn!("{warning}");
     }

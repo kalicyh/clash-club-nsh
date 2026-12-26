@@ -1,22 +1,47 @@
 --- a/crates/engine/src/engine/tun.rs
 +++ b/crates/engine/src/engine/tun.rs
-@@ -25,2 +25,5 @@
+@@ -26,6 +26,12 @@
+ #[cfg(unix)]
  use crate::tun::{InheritedTun, TunStartError, vpn_options};
-+
-+#[allow(unsafe_code, reason = "the network service transfers a duplicated utun descriptor over XPC")]
+ 
++#[allow(
++    unsafe_code,
++    reason = "the network service transfers a duplicated utun descriptor over XPC"
++)]
 +mod club;
-
-@@ -64,2 +67,3 @@
-     owner: Weak<Engine>,
++
+ /// What a running TUN is compared by and started from.
+ #[derive(Debug, PartialEq)]
+ pub(super) struct DesiredTun {
+@@ -67,6 +73,7 @@
+     stats: watch::Sender<Option<Arc<StackStats>>>,
+     /// What the last reconcile asked for.
+     desired: Option<DesiredTun>,
 +    lease: Option<club::Lease>,
-     runner: Option<TunRunner>,
-@@ -88,2 +92,5 @@
+     live: Option<Live>,
+     last: Option<Finished>,
+ }
+@@ -83,6 +90,7 @@
+             tasks,
+             stats: watch::Sender::default(),
+             desired: None,
++            lease: None,
+             live: None,
+             last: None,
+         }
+@@ -101,6 +109,9 @@
      pub(crate) async fn close(&mut self) {
+         // Once a close has begun the device is not what was asked for, even if the close is dropped.
+         self.desired = None;
 +        if let Some(lease) = self.lease.take() {
 +            lease.release().await;
 +        }
-         if let Some(runner) = self.runner.take() {
-@@ -213,10 +220,19 @@
+         if let Some(live) = &mut self.live {
+             live.exit.abort();
+             let _ = (&mut live.exit).await;
+@@ -223,14 +234,23 @@
+             tunnel: self.env.tunnel.clone(),
+             auto_detect: applied.tun.auto_detect_interface,
          });
 -        let starting = self.begin_tun(
 -            &options,
@@ -25,7 +50,7 @@
 -            Some(exclusion),
 -            sets,
 -        );
--        if let Err(err) = slot.admit(starting).await {
+-        if let Err(err) = tun.admit(starting).await {
 +        let result: Result<(), StartError> = async {
 +            let (lease, fd) = club::Lease::open(&options).await?;
 +            let starting = self.begin_tun(
@@ -35,12 +60,25 @@
 +                Some(exclusion),
 +                sets,
 +            );
-+            slot.admit(starting).await?;
++            tun.admit(starting).await?;
 +            // Wait for the stack and KeepOffDevice before activating routes.
-+            slot.lease = Some(lease.activate().await?);
++            tun.lease = Some(lease.activate().await?);
 +            Ok(())
 +        }
 +        .await;
 +        if let Err(err) = result {
-+            slot.close().await;
++            tun.close().await;
              self.tun_failed(applied, err.kind, &err);
+         }
+     }
+--- a/crates/tun/src/lib.rs
++++ b/crates/tun/src/lib.rs
+@@ -6,7 +6,7 @@
+ #[cfg(any(target_os = "linux", target_os = "android"))]
+ mod reactor;
+ mod redirect;
+-mod route;
++pub mod route;
+ mod runner;
+ mod stack;
+ #[cfg(linux_host)]

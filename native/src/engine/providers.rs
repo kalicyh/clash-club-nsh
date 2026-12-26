@@ -187,8 +187,13 @@ impl Request {
             }
             Self::Clear => {
                 let (id, folder) = scope(&home, &profile, false)?;
-                rpc.call("profile.clearEffect", json!({"profileId":id}))
-                    .await?;
+                if rpc.supports("profile.clearEffect") {
+                    rpc.call("profile.clearEffect", json!({"profileId":id}))
+                        .await?;
+                } else {
+                    let dir = folder.clone();
+                    tokio::task::spawn_blocking(move || fs::remove_dir_all(&dir)).await??;
+                }
                 ensure!(!folder.try_exists()?, "内核未清理集合副本");
                 "已清理当前订阅的集合副本"
             }

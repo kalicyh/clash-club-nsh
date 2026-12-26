@@ -325,7 +325,13 @@ async function pack() {
     await sidecars(res, arch)
     if (mac) {
       const { buildConcordWorker } = await import('./build-concord-worker.mjs')
-      copy(buildConcordWorker(arch), join(res, 'sidecar', bundledCore), true)
+      const built = buildConcordWorker(arch)
+      const executable = typeof built === 'string' ? built : built.executable
+      const library = typeof built === 'string' ? null : built.library
+      copy(executable, join(res, 'sidecar', bundledCore), true)
+      if (library) {
+        copy(library, join(res, 'sidecar', 'libconcord_tsnet.dylib'))
+      }
     }
     resources(res)
     const { exe, manifest } = buildNative()
