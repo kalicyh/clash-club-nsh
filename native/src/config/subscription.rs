@@ -17,6 +17,9 @@ use serde_json::{Value, json};
 use std::{io::Read, time::Duration};
 use url::Url;
 
+const ERROR_BODY_LIMIT: usize = 16 * 1024;
+const ERROR_SNIPPET_CHARS: usize = 160;
+
 const LENIENT_B64_CFG: GeneralPurposeConfig = GeneralPurposeConfig::new()
     .with_decode_padding_mode(DecodePaddingMode::Indifferent)
     .with_decode_allow_trailing_bits(true);
@@ -139,6 +142,737 @@ impl FetchError {
     }
 }
 
+fn decompress_error_bytes(bytes: Vec<u8>) -> Vec<u8> {
+    match bytes.as_slice() {
+        [0x1f, 0x8b, ..] => {
+            let mut out = Vec::new();
+            let _ = flate2::read::GzDecoder::new(bytes.as_slice())
+                .take(ERROR_BODY_LIMIT as u64)
+                .read_to_end(&mut out);
+            if out.is_empty() { bytes } else { out }
+        }
+        [0x78, flags, ..] if ((0x78u16 << 8) | (*flags as u16)).is_multiple_of(31) => {
+            let mut out = Vec::new();
+            let _ = flate2::read::ZlibDecoder::new(bytes.as_slice())
+                .take(ERROR_BODY_LIMIT as u64)
+                .read_to_end(&mut out);
+            if out.is_empty() { bytes } else { out }
+        }
+        _ => bytes,
+    }
+}
+
+async fn read_error_text(response: Response) -> String {
+    let mut stream = response.bytes_stream();
+    let mut out = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let Ok(chunk) = chunk else {
+            break;
+        };
+        let remaining = ERROR_BODY_LIMIT.saturating_sub(out.len());
+        if remaining == 0 {
+            break;
+        }
+        let take = chunk.len().min(remaining);
+        out.extend_from_slice(&chunk[..take]);
+        if out.len() >= ERROR_BODY_LIMIT {
+            break;
+        }
+    }
+    if out.is_empty() {
+        return String::new();
+    }
+    let decoded = decompress_error_bytes(out);
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+fn looks_like_html(text: &str) -> bool {
+    let trimmed = text.trim_start_matches('\u{feff}').trim_start();
+    let head: String = trimmed
+        .chars()
+        .take(64)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if head.starts_with("<!doctype")
+        || head.starts_with("<html")
+        || head.starts_with("<head")
+        || head.starts_with("<body")
+        || head.starts_with("<title")
+    {
+        return true;
+    }
+    if head.starts_with("<!--") {
+        let probe: String = trimmed
+            .chars()
+            .take(512)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        return probe.contains("<!doctype") || probe.contains("<html");
+    }
+    false
+}
+
+fn is_url_delimiter(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '"' | '\''
+                | '<'
+                | '>'
+                | '('
+                | ')'
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | '`'
+                | '，'
+                | '。'
+                | '；'
+                | '：'
+                | '！'
+                | '？'
+                | '（'
+                | '）'
+                | '【'
+                | '】'
+        )
+}
+
+fn is_value_delimiter(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '&' | ';' | ',' | '"' | '\'' | ')' | ']' | '}' | '`' | '，' | '；' | '）' | '】' | '。'
+        )
+}
+
+fn redact_http_url(candidate: &str) -> String {
+    let Ok(parsed) = Url::parse(candidate) else {
+        return "[已脱敏链接]".to_owned();
+    };
+    let Some(host) = parsed.host_str() else {
+        return "[已脱敏链接]".to_owned();
+    };
+    let mut safe = format!("{}://{host}", parsed.scheme());
+    if let Some(port) = parsed.port() {
+        safe.push(':');
+        safe.push_str(&port.to_string());
+    }
+    let has_hidden_parts = (!parsed.path().is_empty() && parsed.path() != "/")
+        || parsed.query().is_some()
+        || parsed.fragment().is_some();
+    if has_hidden_parts {
+        safe.push_str("/…");
+    } else if parsed.path() == "/" {
+        safe.push('/');
+    }
+    safe
+}
+
+fn redact_urls(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0;
+
+    while let Some(rel) = input[cursor..].find("://") {
+        let sep = cursor + rel;
+        let mut scheme_start = sep;
+        while scheme_start > cursor {
+            let b = bytes[scheme_start - 1];
+            if b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.') {
+                scheme_start -= 1;
+            } else {
+                break;
+            }
+        }
+        if scheme_start == sep || !bytes[scheme_start].is_ascii_alphabetic() {
+            out.push_str(&input[cursor..sep + 3]);
+            cursor = sep + 3;
+            continue;
+        }
+        let body_start = sep + 3;
+        let mut url_end = input.len();
+        for (off, ch) in input[body_start..].char_indices() {
+            if is_url_delimiter(ch) {
+                url_end = body_start + off;
+                break;
+            }
+        }
+        let raw_candidate = &input[scheme_start..url_end];
+        let trimmed = raw_candidate.trim_end_matches(['.', ',', ';', ':', '!', '?']);
+        let actual_end = scheme_start + trimmed.len();
+        let scheme = input[scheme_start..sep].to_ascii_lowercase();
+
+        out.push_str(&input[cursor..scheme_start]);
+        if matches!(scheme.as_str(), "http" | "https") {
+            out.push_str(&redact_http_url(trimmed));
+        } else {
+            out.push_str("[已脱敏链接]");
+        }
+        cursor = actual_end;
+    }
+    out.push_str(&input[cursor..]);
+
+    // Also redact standalone percent-encoded HTTP(S) URLs (e.g. `https%3A%2F%2F...`).
+    let mut final_out = String::with_capacity(out.len());
+    let mut i = 0;
+    let out_bytes = out.as_bytes();
+    while i < out.len() {
+        let is_boundary = i == 0 || !out_bytes[i - 1].is_ascii_alphanumeric();
+        let matched_prefix = if is_boundary {
+            ["https%3a%2f%2f", "http%3a%2f%2f"]
+                .iter()
+                .find(|prefix| {
+                    out_bytes
+                        .get(i..i + prefix.len())
+                        .is_some_and(|slice| slice.eq_ignore_ascii_case(prefix.as_bytes()))
+                })
+                .copied()
+        } else {
+            None
+        };
+        if let Some(prefix) = matched_prefix {
+            let mut end = i + prefix.len();
+            while end < out.len() {
+                if out_bytes.get(end..end + 3).is_some_and(|s| {
+                    s.eq_ignore_ascii_case(b"%26") || s.eq_ignore_ascii_case(b"%20")
+                }) {
+                    break;
+                }
+                let ch = out[end..].chars().next().unwrap();
+                if is_url_delimiter(ch) || matches!(ch, '&' | ';' | ',') {
+                    break;
+                }
+                end += ch.len_utf8();
+            }
+            final_out.push_str("[已脱敏链接]");
+            i = end;
+        } else {
+            let ch = out[i..].chars().next().unwrap();
+            final_out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    final_out
+}
+
+fn redact_secret_pairs(input: &str) -> String {
+    // Longest-first order avoids prefix shadowing (e.g. `access_token` vs `token`).
+    const SECRET_KEYS: &[&str] = &[
+        "refresh_token",
+        "refresh-token",
+        "authorization",
+        "access_token",
+        "access-token",
+        "credentials",
+        "credential",
+        "auth_token",
+        "auth-token",
+        "secret_key",
+        "secret-key",
+        "set-cookie",
+        "session_id",
+        "sessionid",
+        "signature",
+        "password",
+        "api_key",
+        "api-key",
+        "session",
+        "apikey",
+        "passwd",
+        "secret",
+        "cookie",
+        "token2",
+        "token",
+        "auth",
+        "pass",
+        "pwd",
+        "key",
+        "sid",
+        "sig",
+        "jwt",
+    ];
+
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+
+    while i < input.len() {
+        let at_word_start = i == 0 || {
+            let prev = bytes[i - 1];
+            !(prev.is_ascii_alphanumeric() || prev == b'_' || prev == b'-')
+        };
+        let at_key_start = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+
+        // Standalone `Bearer <token>` outside an `Authorization:` key.
+        if at_word_start
+            && bytes
+                .get(i..i + 7)
+                .is_some_and(|s| s.eq_ignore_ascii_case(b"bearer "))
+        {
+            let val_start = i + 7;
+            let mut val_end = val_start;
+            for (off, ch) in input[val_start..].char_indices() {
+                if is_value_delimiter(ch) {
+                    break;
+                }
+                val_end = val_start + off + ch.len_utf8();
+            }
+            if val_end > val_start {
+                out.push_str(&input[i..val_start]);
+                out.push_str("***");
+                i = val_end;
+                continue;
+            }
+        }
+
+        // Standalone JWT (`eyJ<header>.<payload>.<sig>`).
+        if at_word_start && bytes.get(i..i + 3) == Some(b"eyJ") {
+            let mut end = i + 3;
+            let mut dots = 0usize;
+            while end < input.len() {
+                let b = bytes[end];
+                if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_') {
+                    end += 1;
+                } else if b == b'.' {
+                    dots += 1;
+                    end += 1;
+                } else {
+                    break;
+                }
+            }
+            if dots == 2 && end - i >= 24 {
+                out.push_str("***");
+                i = end;
+                continue;
+            }
+        }
+
+        if at_key_start
+            && let Some(&key) = SECRET_KEYS.iter().find(|k| {
+                bytes
+                    .get(i..i + k.len())
+                    .is_some_and(|s| s.eq_ignore_ascii_case(k.as_bytes()))
+            })
+        {
+            let mut p = i + key.len();
+            // Optional closing quote right after key name (e.g. `"token": "abc"`).
+            if matches!(bytes.get(p), Some(b'"' | b'\'')) {
+                p += 1;
+            }
+            while matches!(bytes.get(p), Some(b' ')) {
+                p += 1;
+            }
+            let encoded_eq = bytes
+                .get(p..p + 3)
+                .is_some_and(|s| s.eq_ignore_ascii_case(b"%3d"));
+            let has_delim = encoded_eq || matches!(bytes.get(p), Some(b'=' | b':'));
+            if has_delim {
+                p += if encoded_eq { 3 } else { 1 };
+                while matches!(bytes.get(p), Some(b' ')) {
+                    p += 1;
+                }
+                let open_quote = match bytes.get(p) {
+                    Some(&q @ (b'"' | b'\'')) => {
+                        p += 1;
+                        Some(q)
+                    }
+                    _ => None,
+                };
+                if key == "authorization" {
+                    for scheme_prefix in [b"bearer ".as_slice(), b"basic ".as_slice()] {
+                        if bytes
+                            .get(p..p + scheme_prefix.len())
+                            .is_some_and(|s| s.eq_ignore_ascii_case(scheme_prefix))
+                        {
+                            p += scheme_prefix.len();
+                            break;
+                        }
+                    }
+                }
+                let val_start = p;
+                let mut val_end = val_start;
+                if let Some(q) = open_quote {
+                    for (off, ch) in input[val_start..].char_indices() {
+                        if ch == q as char {
+                            break;
+                        }
+                        val_end = val_start + off + ch.len_utf8();
+                    }
+                } else {
+                    while val_end < input.len() {
+                        if encoded_eq
+                            && bytes.get(val_end..val_end + 3).is_some_and(|s| {
+                                s.eq_ignore_ascii_case(b"%26")
+                                    || s.eq_ignore_ascii_case(b"%20")
+                                    || s.eq_ignore_ascii_case(b"%3b")
+                            })
+                        {
+                            break;
+                        }
+                        let ch = input[val_end..].chars().next().unwrap();
+                        if is_value_delimiter(ch) {
+                            break;
+                        }
+                        val_end += ch.len_utf8();
+                    }
+                }
+                if val_end > val_start {
+                    out.push_str(&input[i..val_start]);
+                    out.push_str("***");
+                    i = val_end;
+                    continue;
+                }
+            }
+        }
+
+        let ch = input[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Sanitize and bound a raw server error snippet so tokens, queries, passwords,
+/// and secret URL paths never leak into user-facing diagnostics.
+pub(crate) fn redact_sensitive_text(raw: &str) -> String {
+    let mut total_chars = 0usize;
+    let mut bad_chars = 0usize;
+    let mut normalized = String::with_capacity(raw.len().min(512));
+    let mut pending_space = false;
+
+    for ch in raw.trim_start_matches('\u{feff}').chars() {
+        total_chars += 1;
+        if ch == '\u{FFFD}' || (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t')) {
+            bad_chars += 1;
+            continue;
+        }
+        if ch.is_whitespace() {
+            pending_space = !normalized.is_empty();
+            continue;
+        }
+        if pending_space {
+            normalized.push(' ');
+            pending_space = false;
+        }
+        normalized.push(ch);
+        if normalized.len() >= 2048 {
+            break;
+        }
+    }
+    if total_chars == 0 || bad_chars * 5 > total_chars || normalized.is_empty() {
+        return String::new();
+    }
+
+    let step1 = redact_urls(&normalized);
+    let step2 = redact_secret_pairs(&step1);
+    let trimmed = step2.trim();
+    if trimmed.chars().count() <= ERROR_SNIPPET_CHARS {
+        trimmed.to_owned()
+    } else {
+        let mut short: String = trimmed.chars().take(ERROR_SNIPPET_CHARS).collect();
+        while short.ends_with(char::is_whitespace) {
+            short.pop();
+        }
+        short.push('…');
+        short
+    }
+}
+
+fn extract_json_error(body: &str, status: u16) -> Option<String> {
+    let trimmed = body.trim_start_matches('\u{feff}').trim();
+    if !trimmed.starts_with('{') || trimmed.len() > ERROR_BODY_LIMIT {
+        return None;
+    }
+    let val: Value = serde_json::from_str(trimmed).ok()?;
+    let obj = val.as_object()?;
+    if [
+        "proxies",
+        "proxy-groups",
+        "proxy-providers",
+        "rules",
+        "rule-providers",
+        "listeners",
+        "outbounds",
+    ]
+    .iter()
+    .any(|k| obj.contains_key(*k))
+    {
+        return None;
+    }
+    let raw_msg =
+        ["errmsg", "message", "error", "msg", "detail", "reason"]
+            .iter()
+            .find_map(|k| match obj.get(*k) {
+                Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim()),
+                Some(Value::Object(inner)) => ["message", "msg", "detail", "reason"]
+                    .iter()
+                    .find_map(|ik| {
+                        inner
+                            .get(*ik)
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    }),
+                _ => None,
+            })?;
+    let msg = redact_sensitive_text(raw_msg);
+    if msg.is_empty() {
+        return None;
+    }
+    let status_str = status.to_string();
+    let code = ["errcode", "code", "status"]
+        .iter()
+        .find_map(|k| match obj.get(*k) {
+            Some(Value::Number(n)) => Some(n.to_string()),
+            Some(Value::String(s)) if !s.trim().is_empty() => Some(redact_sensitive_text(s)),
+            _ => None,
+        })
+        .filter(|c| !c.is_empty() && c != &status_str && c.chars().count() <= 32);
+    Some(if let Some(code) = code {
+        format!("{code}: {msg}")
+    } else {
+        msg
+    })
+}
+
+fn is_cloudflare_response(headers: &HeaderMap, body_lower: &str) -> bool {
+    header(headers, "server").is_some_and(|s| s.to_ascii_lowercase().contains("cloudflare"))
+        || headers.contains_key("cf-ray")
+        || headers.contains_key("cf-mitigated")
+        || body_lower.contains("/cdn-cgi/challenge-platform")
+        || body_lower.contains("__cf_chl_")
+        || body_lower.contains("window.__cf$cv$params")
+        || body_lower.contains("cloudflare ray id")
+}
+
+fn is_proxy_or_vpn_blocked(body_lower: &str) -> bool {
+    [
+        "使用了代理或vpn",
+        "使用了代理或 vpn",
+        "使用代理或vpn",
+        "关闭代理",
+        "关闭 vpn",
+        "关闭vpn",
+        "代理或vpn",
+        "proxy or vpn",
+        "vpn or proxy",
+        "disable your vpn",
+        "disable your proxy",
+        "turn off your vpn",
+        "turn off vpn",
+        "turn off proxy",
+        "proxy detected",
+        "vpn detected",
+        "anonymous proxy",
+    ]
+    .iter()
+    .any(|needle| body_lower.contains(needle))
+}
+
+fn is_waf_or_challenge_block(
+    status: u16,
+    headers: &HeaderMap,
+    is_cf: bool,
+    is_html: bool,
+    body_lower: &str,
+) -> bool {
+    if headers.contains_key("cf-mitigated") {
+        return true;
+    }
+    if status == 503 && is_cf {
+        return [
+            "just a moment",
+            "cf-browser-verification",
+            "/cdn-cgi/challenge-platform",
+            "__cf_chl_",
+        ]
+        .iter()
+        .any(|needle| body_lower.contains(needle));
+    }
+    if status != 403 {
+        return false;
+    }
+    if is_cf {
+        if is_html {
+            return true;
+        }
+        return [
+            "error code: 10",
+            "error 1020",
+            "error 1010",
+            "just a moment",
+            "attention required",
+            "sorry, you have been blocked",
+            "cf-browser-verification",
+        ]
+        .iter()
+        .any(|needle| body_lower.contains(needle));
+    }
+    is_html
+        && [
+            "access denied",
+            "web application firewall",
+            "cloudfront",
+            "akamai",
+            "sucuri",
+            "imperva",
+            "incapsula",
+            "ddos-guard",
+            "aws waf",
+            "request blocked",
+            "you have been blocked",
+            "禁止访问",
+            "访问被拒绝",
+            "请求被拒绝",
+            "安全验证",
+            "人机验证",
+        ]
+        .iter()
+        .any(|needle| body_lower.contains(needle))
+}
+
+fn is_subconverter_source_error(status: u16, is_html: bool, body_lower: &str) -> bool {
+    if !matches!(status, 400 | 422) || is_html {
+        return false;
+    }
+    [
+        "doesn't contain any valid node info",
+        "does not contain any valid node info",
+        "no nodes were found",
+        "no valid node",
+        "no proxies found",
+        "failed to download",
+        "unable to fetch",
+        "could not download",
+        "error downloading",
+        "invalid url",
+        "empty subscription",
+        "invalid subscription",
+        "未找到有效节点",
+        "没有有效节点",
+        "不含有效节点",
+        "订阅转换失败",
+        "获取订阅失败",
+    ]
+    .iter()
+    .any(|needle| body_lower.contains(needle))
+}
+
+fn classify_http_error(status: u16, headers: &HeaderMap, body: &str) -> FetchError {
+    let is_html = looks_like_html(body);
+    let body_lower = body.to_ascii_lowercase();
+    let is_cf = is_cloudflare_response(headers, &body_lower);
+
+    // 1. Proxy / VPN exit IP block (e.g. Cloudflare custom WAF 403 page).
+    if matches!(status, 403 | 451) && is_proxy_or_vpn_blocked(&body_lower) {
+        let msg = if is_cf {
+            format!(
+                "服务器返回 HTTP {status}（Cloudflare WAF 拦截了当前代理/VPN 出口，请将订阅域名设为 DIRECT 或切换未受限的代理节点/User-Agent）"
+            )
+        } else {
+            format!(
+                "服务器返回 HTTP {status}（服务端拦截了当前代理/VPN 出口，请将订阅域名设为 DIRECT 或切换未受限的代理节点/User-Agent）"
+            )
+        };
+        let err = anyhow::anyhow!(msg);
+        return if status == 403 {
+            FetchError::UaRejected(err)
+        } else {
+            FetchError::Fatal(err)
+        };
+    }
+
+    // 2. Cloudflare or generic WAF / challenge block.
+    if is_waf_or_challenge_block(status, headers, is_cf, is_html, &body_lower) {
+        let msg = if status == 503 {
+            "服务器返回 HTTP 503（触发 Cloudflare 安全验证，可尝试切换代理节点或将订阅域名设为 DIRECT）"
+                .to_owned()
+        } else if is_cf {
+            format!(
+                "服务器返回 HTTP {status}（触发 Cloudflare WAF/安全验证，可能是当前代理出口 IP 或 User-Agent 被拦截；可尝试切换代理节点、将订阅域名设为 DIRECT 或切换 User-Agent）"
+            )
+        } else {
+            format!(
+                "服务器返回 HTTP {status}（触发站点 WAF/访问限制，可能是当前代理出口 IP 或 User-Agent 被拦截；可尝试切换代理节点、将订阅域名设为 DIRECT 或切换 User-Agent）"
+            )
+        };
+        let err = anyhow::anyhow!(msg);
+        return if status == 403 {
+            FetchError::UaRejected(err)
+        } else {
+            FetchError::Fatal(err)
+        };
+    }
+
+    // 3. Subconverter source-link invalid / empty node list (400 / 422).
+    if is_subconverter_source_error(status, is_html, &body_lower) {
+        let snippet =
+            extract_json_error(body, status).unwrap_or_else(|| redact_sensitive_text(body));
+        let msg = if snippet.is_empty() {
+            format!(
+                "服务器返回 HTTP {status}（订阅转换服务无法从源链接获取有效节点，请检查源订阅链接是否失效或被限流）"
+            )
+        } else {
+            format!(
+                "服务器返回 HTTP {status}（订阅转换服务无法从源链接获取有效节点，请检查源订阅链接是否失效或被限流；摘要：{snippet}）"
+            )
+        };
+        return FetchError::Fatal(anyhow::anyhow!(msg));
+    }
+
+    // 4. Rate limiting (429).
+    if status == 429 {
+        let prefix = if is_cf {
+            "触发 Cloudflare 频率限制，请稍后重试或关闭多 UA 并发拉取"
+        } else {
+            "请求过于频繁，请稍后重试或关闭多 UA 并发拉取"
+        };
+        let snippet = if is_html {
+            String::new()
+        } else {
+            extract_json_error(body, status).unwrap_or_else(|| redact_sensitive_text(body))
+        };
+        let msg = if snippet.is_empty() {
+            format!("服务器返回 HTTP 429（{prefix}）")
+        } else {
+            format!("服务器返回 HTTP 429（{prefix}；摘要：{snippet}）")
+        };
+        return FetchError::Fatal(anyhow::anyhow!(msg));
+    }
+
+    // 5. Structured JSON error body.
+    if let Some(detail) = extract_json_error(body, status) {
+        let err = anyhow::anyhow!("服务器返回 HTTP {status}（{detail}）");
+        return if matches!(status, 400 | 403 | 406 | 415 | 422) {
+            FetchError::UaRejected(err)
+        } else {
+            FetchError::Fatal(err)
+        };
+    }
+
+    // 6. Redacted plain-text error snippet (skip arbitrary HTML pages).
+    if !is_html {
+        let snippet = redact_sensitive_text(body);
+        if !snippet.is_empty() {
+            let err = anyhow::anyhow!("服务器返回 HTTP {status}（{snippet}）");
+            return if matches!(status, 400 | 403 | 406 | 415 | 422) {
+                FetchError::UaRejected(err)
+            } else {
+                FetchError::Fatal(err)
+            };
+        }
+    }
+
+    let err = anyhow::anyhow!("服务器返回 HTTP {status}");
+    if matches!(status, 400 | 403 | 406 | 415 | 422) {
+        FetchError::UaRejected(err)
+    } else {
+        FetchError::Fatal(err)
+    }
+}
+
 async fn fetch_text_detailed(
     request: RequestBuilder,
 ) -> std::result::Result<(HeaderMap, String), FetchError> {
@@ -146,15 +880,11 @@ async fn fetch_text_detailed(
         FetchError::Fatal(anyhow::Error::new(e.without_url()).context("订阅下载失败"))
     })?;
     let status = response.status();
-    if !status.is_success() {
-        let err = anyhow::anyhow!("服务器返回 HTTP {}", status.as_u16());
-        return Err(if matches!(status.as_u16(), 400 | 403 | 406 | 415 | 422) {
-            FetchError::UaRejected(err)
-        } else {
-            FetchError::Fatal(err)
-        });
-    }
     let headers = response.headers().clone();
+    if !status.is_success() {
+        let body = read_error_text(response).await;
+        return Err(classify_http_error(status.as_u16(), &headers, &body));
+    }
     let raw = read_body(response, DOCUMENT_LIMIT)
         .await
         .map_err(FetchError::Fatal)?;
@@ -738,6 +1468,256 @@ mod tests {
             .err()
             .unwrap();
         assert!(!format!("{err:#}").contains("private"));
+        Ok(())
+    }
+
+    #[test]
+    fn redact_sensitive_text_scrubs_urls_credentials_and_preserves_context() {
+        let subconv = "The following link doesn't contain any valid node info: \
+            https://api.xmancdn.com/osubscribe.php?token2=qme4d67q-secret&sip002=1";
+        let redacted = redact_sensitive_text(subconv);
+        assert_eq!(
+            redacted,
+            "The following link doesn't contain any valid node info: https://api.xmancdn.com/…"
+        );
+        assert!(!redacted.contains("qme4d67q"));
+        assert!(!redacted.contains("token2"));
+        assert!(!redacted.contains("osubscribe.php"));
+
+        let mixed = "bad node trojan://pw-secret@jp.example:443#HK and \
+            https://user:pass123@sub.example.com:8443/v1/priv?k=v. \
+            Authorization: Bearer tok_live_999 x-api-key: sk-abc123 \
+            token2%3DencSecret%26sip002%3D1 url=https%3A%2F%2Fa.b%2Fsub%3Ftoken%3Dzzz";
+        let cleaned = redact_sensitive_text(mixed);
+        assert!(cleaned.contains("[已脱敏链接]"));
+        assert!(cleaned.contains("https://sub.example.com:8443/…."));
+        assert!(cleaned.contains("Authorization: Bearer ***"));
+        assert!(cleaned.contains("x-api-key: ***"));
+        assert!(cleaned.contains("token2%3D***%26sip002%3D1"));
+        for secret in [
+            "pw-secret",
+            "user:pass123",
+            "priv",
+            "tok_live_999",
+            "sk-abc123",
+            "encSecret",
+            "zzz",
+        ] {
+            assert!(!cleaned.contains(secret), "leaked {secret} in {cleaned}");
+        }
+
+        // Plain prose containing sensitive words without assignment delimiters stays readable.
+        assert_eq!(
+            redact_sensitive_text("invalid credential, access_token is invalid or not latest"),
+            "invalid credential, access_token is invalid or not latest"
+        );
+
+        // Standalone JWT is scrubbed.
+        let jwt_msg = "rejected eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturePayload";
+        assert_eq!(redact_sensitive_text(jwt_msg), "rejected ***");
+
+        // Multi-byte UTF-8 truncation stays valid and bounded.
+        let long = "订阅失败".repeat(80);
+        let truncated = redact_sensitive_text(&long);
+        assert!(truncated.ends_with('…'));
+        assert!(truncated.chars().count() <= ERROR_SNIPPET_CHARS + 1);
+    }
+
+    #[test]
+    fn classify_http_error_distinguishes_waf_proxy_block_and_subconverter_errors() {
+        // 1. Cloudflare proxy/VPN 403 block page (e.g. api-huacloud.dev).
+        let mut cf_headers = HeaderMap::new();
+        cf_headers.insert("server", "cloudflare".parse().unwrap());
+        cf_headers.insert("cf-ray", "9f0b1234567890ab-NRT".parse().unwrap());
+        let proxy_block_html = "<!DOCTYPE html><html lang=\"zh-CN\"><head><title>403 禁止访问</title></head>\
+            <body><h1>禁止访问</h1><p>使用了代理或VPN</p><p>请关闭代理 / VPN 后刷新页面重试</p></body></html>";
+        let err = classify_http_error(403, &cf_headers, proxy_block_html);
+        assert!(matches!(err, FetchError::UaRejected(_)));
+        let msg = format!("{:#}", err.into_error());
+        assert!(msg.contains("HTTP 403"));
+        assert!(msg.contains("Cloudflare WAF 拦截了当前代理/VPN 出口"));
+        assert!(msg.contains("DIRECT"));
+
+        // 2. Cloudflare managed challenge 403.
+        let mut chal_headers = cf_headers.clone();
+        chal_headers.insert("cf-mitigated", "challenge".parse().unwrap());
+        let err = classify_http_error(
+            403,
+            &chal_headers,
+            "<!DOCTYPE html><html><head><title>Just a moment...</title></head></html>",
+        );
+        assert!(matches!(err, FetchError::UaRejected(_)));
+        let msg = format!("{:#}", err.into_error());
+        assert!(msg.contains("Cloudflare WAF/安全验证"));
+
+        // 3. Non-Cloudflare WAF 403 HTML.
+        let err = classify_http_error(
+            403,
+            &HeaderMap::new(),
+            "<html><head><title>403 ERROR</title></head><body>Generated by cloudfront (CloudFront). Access Denied.</body></html>",
+        );
+        assert!(matches!(err, FetchError::UaRejected(_)));
+        let msg = format!("{:#}", err.into_error());
+        assert!(msg.contains("站点 WAF/访问限制"));
+
+        // 4. Origin JSON 403 behind Cloudflare proxy is NOT misclassified as WAF.
+        let err = classify_http_error(
+            403,
+            &cf_headers,
+            r#"{"code":403,"message":"invalid token=secret-val"}"#,
+        );
+        assert!(matches!(err, FetchError::UaRejected(_)));
+        let msg = format!("{:#}", err.into_error());
+        assert_eq!(msg, "服务器返回 HTTP 403（invalid token=***）");
+
+        // 5. Subconverter invalid source link 400 -> Fatal + redacted host summary.
+        let sub_err = classify_http_error(
+            400,
+            &cf_headers,
+            "The following link doesn't contain any valid node info: \
+             https://api.xmancdn.com/osubscribe.php?token2=qme4d67q-secret&sip002=1",
+        );
+        assert!(matches!(sub_err, FetchError::Fatal(_)));
+        let msg = format!("{:#}", sub_err.into_error());
+        assert!(msg.contains("HTTP 400"));
+        assert!(msg.contains("订阅转换服务无法从源链接获取有效节点"));
+        assert!(msg.contains("https://api.xmancdn.com/…"));
+        assert!(!msg.contains("qme4d67q"));
+        assert!(!msg.contains("token2"));
+
+        // 6. Empty 503 preserves exact legacy message expected by desktop integration test.
+        let empty_503 = classify_http_error(503, &HeaderMap::new(), "");
+        assert!(matches!(empty_503, FetchError::Fatal(_)));
+        assert_eq!(
+            format!("{:#}", empty_503.into_error()),
+            "服务器返回 HTTP 503"
+        );
+
+        // 7. Cloudflare 429 rate limit with JSON detail.
+        let rl = classify_http_error(429, &cf_headers, r#"{"message":"too many requests"}"#);
+        assert!(matches!(rl, FetchError::Fatal(_)));
+        let msg = format!("{:#}", rl.into_error());
+        assert!(msg.contains("Cloudflare 频率限制"));
+        assert!(msg.contains("too many requests"));
+    }
+
+    #[tokio::test]
+    async fn subconverter_400_stops_auto_ua_fallback_and_redacts_upstream_url() -> Result<()> {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+        let dir = tempfile::tempdir()?;
+        let ws = crate::storage::Workspace::open(dir.path().into())?;
+        let c = Catalog::load(&ws)?;
+        let server = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/sub?target=clash", server.local_addr()?);
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_task = Arc::clone(&hits);
+        let task = tokio::spawn(async move {
+            let (mut socket, _) = server.accept().await?;
+            hits_task.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0; 2048];
+            let _ = socket.read(&mut buf).await?;
+            let body = "The following link doesn't contain any valid node info: \
+                https://api.xmancdn.com/osubscribe.php?token2=top-secret-token&sip002=1";
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 400 Bad Request\r\nServer: cloudflare\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n{body}"
+                    )
+                    .as_bytes(),
+                )
+                .await?;
+            Ok::<_, std::io::Error>(())
+        });
+
+        let err = Download::fetch(&c, Kind::Profile, json!({"url": url}))
+            .await
+            .err()
+            .expect("expected HTTP 400 failure");
+        task.await??;
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "should not retry other UAs on fatal subconverter 400"
+        );
+        let text = format!("{err:#}");
+        assert!(text.contains("订阅转换服务无法从源链接获取有效节点"));
+        assert!(text.contains("https://api.xmancdn.com/…"));
+        assert!(!text.contains("top-secret-token"));
+        assert!(!text.contains("token2"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cloudflare_403_waf_still_allows_auto_ua_recovery_and_reports_summary_if_all_fail()
+    -> Result<()> {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+        let dir = tempfile::tempdir()?;
+        let ws = crate::storage::Workspace::open(dir.path().into())?;
+        let c = Catalog::load(&ws)?;
+
+        // Case A: All UAs receive Cloudflare proxy/VPN 403 -> descriptive error returned, oversized body bounded.
+        let server = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/blocked", server.local_addr()?);
+        let padding = "<!-- pad -->".repeat(2000);
+        let block_html = format!(
+            "<!DOCTYPE html><html><head><title>403 禁止访问</title></head><body>使用了代理或VPN，请关闭代理 / VPN 后重试{padding}</body></html>"
+        );
+        let block_task = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut socket, _) = server.accept().await?;
+                let mut buf = [0; 2048];
+                let _ = socket.read(&mut buf).await?;
+                socket
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 403 Forbidden\r\nServer: cloudflare\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n{block_html}"
+                        )
+                        .as_bytes(),
+                    )
+                    .await?;
+            }
+            Ok::<_, std::io::Error>(())
+        });
+        let err = Download::fetch(&c, Kind::Profile, json!({"url": url}))
+            .await
+            .err()
+            .expect("expected 403 failure");
+        block_task.await??;
+        let msg = format!("{err:#}");
+        assert!(msg.contains("HTTP 403"));
+        assert!(msg.contains("Cloudflare WAF 拦截了当前代理/VPN 出口"));
+
+        // Case B: Primary UA gets Cloudflare 403, fallback UA succeeds -> rescued cleanly.
+        let server2 = TcpListener::bind("127.0.0.1:0").await?;
+        let url2 = format!("http://{}/ua-filter", server2.local_addr()?);
+        let rescue_task = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut socket, _) = server2.accept().await?;
+                let mut buf = [0; 2048];
+                let n = socket.read(&mut buf).await?;
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let resp = if req.contains("FlClash/v0.9.7") {
+                    "HTTP/1.1 403 Forbidden\r\nServer: cloudflare\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<!DOCTYPE html><html><title>403 禁止访问</title><body>使用了代理或VPN</body></html>"
+                } else {
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nproxies:\n  - {name: HK, type: ss, server: hk.example, port: 443, cipher: aes-128-gcm, password: p}\nrules: ['MATCH,DIRECT']\n"
+                };
+                socket.write_all(resp.as_bytes()).await?;
+            }
+            Ok::<_, std::io::Error>(())
+        });
+        let dl = Download::fetch(&c, Kind::Profile, json!({"url": url2})).await?;
+        assert!(dl.text.contains("name: HK"));
+        rescue_task.await??;
         Ok(())
     }
 }

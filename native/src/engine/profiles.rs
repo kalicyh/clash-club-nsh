@@ -394,7 +394,7 @@ impl Service {
         {
             return None;
         }
-        let msg = ["errmsg", "message", "error", "msg", "detail"]
+        let raw_msg = ["errmsg", "message", "error", "msg", "detail"]
             .iter()
             .find_map(|k| {
                 obj.get(*k)
@@ -402,17 +402,24 @@ impl Service {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
             })?;
+        let msg = subscription::redact_sensitive_text(raw_msg);
+        if msg.is_empty() {
+            return None;
+        }
         let code = ["errcode", "code", "status"]
             .iter()
             .find_map(|k| match obj.get(*k) {
                 Some(Value::Number(n)) => Some(n.to_string()),
-                Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+                Some(Value::String(s)) if !s.trim().is_empty() => {
+                    Some(subscription::redact_sensitive_text(s))
+                }
                 _ => None,
-            });
+            })
+            .filter(|c| !c.is_empty());
         let detail = if let Some(code) = code {
             format!("{code}: {msg}")
         } else {
-            msg.to_owned()
+            msg
         };
         Some(format!(
             "服务器返回错误响应（{detail}），可能是订阅链接已失效或 User-Agent 被服务端拒绝"
@@ -684,6 +691,12 @@ mod tests {
         let api_err = r#"{"code":403,"message":"subscription expired"}"#;
         let msg2 = Service::server_error_json(api_err).expect("api error detected");
         assert!(msg2.contains("403: subscription expired"));
+
+        let secret_err =
+            r#"{"code":400,"message":"invalid https://api.xmancdn.com/sub?token2=secret123"}"#;
+        let msg3 = Service::server_error_json(secret_err).expect("secret error detected");
+        assert!(msg3.contains("https://api.xmancdn.com/…"));
+        assert!(!msg3.contains("secret123"));
 
         assert!(
             Service::server_error_json(r#"{"proxies":[],"rules":["MATCH,DIRECT"],"message":"ok"}"#)
