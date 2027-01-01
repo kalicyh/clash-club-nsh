@@ -10,8 +10,6 @@ mod theme_nsh;
 mod ui;
 
 const APP_NAME: &str = env!("CLASH_CLUB_APP_NAME");
-#[cfg(not(target_os = "macos"))]
-pub(crate) const APP_ID: &str = env!("CLASH_CLUB_APP_ID");
 
 const DISPLAY_VERSION: &str = concat!(
     env!("CLASH_CLUB_VERSION"),
