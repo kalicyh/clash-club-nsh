@@ -8,7 +8,7 @@ use crate::{
         local::{Form, Section},
         string,
     },
-    storage::{DOCUMENT_LIMIT, read_limited},
+    storage::{DOCUMENT_LIMIT, read_limited, strip_confined_prefix},
 };
 use anyhow::{Result, ensure};
 use fancy_regex::{Regex, RegexBuilder};
@@ -140,34 +140,10 @@ pub(crate) fn md5_hex(input: &[u8]) -> String {
     out
 }
 
-fn normalize_absolute(path: &Path) -> Option<PathBuf> {
-    if !path.is_absolute() {
-        return None;
-    }
-    let mut out = PathBuf::new();
-    let mut depth = 0usize;
-    for comp in path.components() {
-        match comp {
-            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
-            Component::RootDir => out.push(comp.as_os_str()),
-            Component::CurDir => {}
-            Component::Normal(part) => {
-                out.push(part);
-                depth += 1;
-            }
-            Component::ParentDir => {
-                depth = depth.checked_sub(1)?;
-                out.pop();
-            }
-        }
-    }
-    Some(out)
-}
-
 /// Confines a provider file path inside Concord's working directory (`home`),
 /// matching Concord's `HomeDir::confine` and `confine_source` rules:
 /// supports `./foo.yaml`, subdirectories, and absolute paths under `home`,
-/// while rejecting `..` escapes, symlinks, `.etags`, and non-files.
+/// while rejecting `..` escapes, symlinks, `etag-cache`, and non-files.
 pub(crate) fn confine_provider_path(home: &Path, raw: &str) -> Option<PathBuf> {
     let raw = raw.trim();
     if raw.is_empty() || raw.contains('\0') {
@@ -176,13 +152,11 @@ pub(crate) fn confine_provider_path(home: &Path, raw: &str) -> Option<PathBuf> {
     let candidate = Path::new(raw);
     let mut parts: Vec<OsString> = Vec::new();
     if candidate.is_absolute() {
-        let normalized = normalize_absolute(candidate)?;
-        let lexical_home = normalize_absolute(home);
         let canonical_home = fs::canonicalize(home).ok();
-        let rel = [lexical_home.as_deref(), canonical_home.as_deref()]
+        let rel = [Some(home), canonical_home.as_deref()]
             .into_iter()
             .flatten()
-            .find_map(|root| normalized.strip_prefix(root).ok())?;
+            .find_map(|root| strip_confined_prefix(candidate, root))?;
         for comp in rel.components() {
             match comp {
                 Component::Normal(part) => parts.push(part.to_os_string()),
@@ -205,7 +179,7 @@ pub(crate) fn confine_provider_path(home: &Path, raw: &str) -> Option<PathBuf> {
     if parts.is_empty()
         || parts[0]
             .to_str()
-            .is_some_and(|name| name.eq_ignore_ascii_case(".etags"))
+            .is_some_and(|name| name.eq_ignore_ascii_case("etag-cache"))
     {
         return None;
     }
@@ -219,6 +193,172 @@ pub(crate) fn confine_provider_path(home: &Path, raw: &str) -> Option<PathBuf> {
     }
     let meta = fs::symlink_metadata(&cur).ok()?;
     meta.is_file().then_some(cur)
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, PartialEq, Eq)]
+enum WinRoot {
+    Disk(u8),
+    Unc(String, String),
+}
+
+#[cfg(any(windows, test))]
+fn win_segment_eq(a: &str, b: &str) -> bool {
+    a == b || a.eq_ignore_ascii_case(b) || a.to_lowercase() == b.to_lowercase()
+}
+
+#[cfg(any(windows, test))]
+fn normalize_win_segments(rest: &str, verbatim: bool) -> Option<Vec<&str>> {
+    let mut out = Vec::new();
+    if verbatim {
+        for part in rest.split('\\') {
+            if part.is_empty() {
+                continue;
+            }
+            if part == "." || part == ".." || part.contains('/') {
+                return None;
+            }
+            out.push(part);
+        }
+    } else {
+        for part in rest.split(['/', '\\']) {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    out.pop()?;
+                }
+                other => out.push(other),
+            }
+        }
+    }
+    Some(out)
+}
+
+#[cfg(any(windows, test))]
+fn parse_windows_absolute(raw: &str) -> Option<(WinRoot, Vec<&str>)> {
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        if rest.len() >= 4
+            && rest[..4].eq_ignore_ascii_case("UNC\\")
+            && let Some(after_unc) = rest.get(4..)
+        {
+            let mut parts = after_unc.split('\\');
+            let server = parts.next().filter(|s| !s.is_empty() && !s.contains('/'))?;
+            let share = parts.next().filter(|s| !s.is_empty() && !s.contains('/'))?;
+            let mut segs = Vec::new();
+            for part in parts {
+                if part.is_empty() {
+                    continue;
+                }
+                if part == "." || part == ".." || part.contains('/') {
+                    return None;
+                }
+                segs.push(part);
+            }
+            return Some((
+                WinRoot::Unc(server.to_lowercase(), share.to_lowercase()),
+                segs,
+            ));
+        }
+        let b = rest.as_bytes();
+        if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\' {
+            let segs = normalize_win_segments(&rest[3..], true)?;
+            return Some((WinRoot::Disk(b[0].to_ascii_uppercase()), segs));
+        }
+        return None;
+    }
+    if raw.starts_with(r"\\.\") {
+        return None;
+    }
+    if let Some(rest) = raw.strip_prefix(r"\\").or_else(|| raw.strip_prefix("//")) {
+        let mut parts = rest.split(['/', '\\']);
+        let server = parts.next().filter(|s| !s.is_empty())?;
+        let share = parts.next().filter(|s| !s.is_empty())?;
+        let mut segs = Vec::new();
+        for part in parts {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    segs.pop()?;
+                }
+                other => segs.push(other),
+            }
+        }
+        return Some((
+            WinRoot::Unc(server.to_lowercase(), share.to_lowercase()),
+            segs,
+        ));
+    }
+    let b = raw.as_bytes();
+    if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
+    {
+        let segs = normalize_win_segments(&raw[3..], false)?;
+        return Some((WinRoot::Disk(b[0].to_ascii_uppercase()), segs));
+    }
+    None
+}
+
+#[cfg(any(windows, test))]
+fn is_windows_non_relative(raw: &str) -> bool {
+    let b = raw.as_bytes();
+    raw.starts_with('\\')
+        || raw.starts_with('/')
+        || (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
+}
+
+/// Normalizes a provider's `path` into a clean Windows-native relative path
+/// (without leading `./` or forward slashes) when it stays within `homes`.
+/// Returns `None` for escaping, reserved (`etag-cache`), or outside paths so
+/// Concord's own confinement still rejects them unchanged.
+#[cfg(any(windows, test))]
+pub(crate) fn normalize_windows_provider_path_str(homes: &[&str], raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.contains('\0') {
+        return None;
+    }
+    let rel: Vec<&str> = if is_windows_non_relative(raw) {
+        let (raw_root, raw_parts) = parse_windows_absolute(raw)?;
+        let mut matched = None;
+        for home in homes {
+            let Some((home_root, home_parts)) = parse_windows_absolute(home) else {
+                continue;
+            };
+            if raw_root == home_root
+                && raw_parts.len() > home_parts.len()
+                && raw_parts[..home_parts.len()]
+                    .iter()
+                    .zip(&home_parts)
+                    .all(|(a, b)| win_segment_eq(a, b))
+            {
+                matched = Some(raw_parts[home_parts.len()..].to_vec());
+                break;
+            }
+        }
+        matched?
+    } else {
+        normalize_win_segments(raw, false)?
+    };
+    if rel.is_empty()
+        || rel[0].eq_ignore_ascii_case("etag-cache")
+        || rel.iter().any(|part| part.contains(':'))
+    {
+        return None;
+    }
+    Some(rel.join("\\"))
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn normalize_windows_provider_path(home: &Path, raw: &str) -> Option<String> {
+    let canonical = fs::canonicalize(home).ok();
+    let mut homes: Vec<&str> = Vec::with_capacity(2);
+    if let Some(s) = home.to_str() {
+        homes.push(s);
+    }
+    if let Some(s) = canonical.as_deref().and_then(Path::to_str)
+        && !homes.contains(&s)
+    {
+        homes.push(s);
+    }
+    normalize_windows_provider_path_str(&homes, raw)
 }
 
 pub(crate) fn provider_cache_path(home: &Path, source: &Value) -> Option<PathBuf> {
@@ -742,10 +882,10 @@ mod tests {
         let tmp = tempfile::tempdir()?;
         let home = tmp.path().join("work");
         fs::create_dir_all(home.join("providers"))?;
-        fs::create_dir_all(home.join(".etags"))?;
+        fs::create_dir_all(home.join("etag-cache"))?;
         fs::write(home.join("huacloud-profile.yaml"), "proxies: []")?;
         fs::write(home.join("providers/sub.yaml"), "proxies: []")?;
-        fs::write(home.join(".etags/entry"), "proxies: []")?;
+        fs::write(home.join("etag-cache/entry"), "proxies: []")?;
         fs::write(tmp.path().join("outside.yaml"), "proxies: []")?;
 
         assert_eq!(
@@ -775,7 +915,8 @@ mod tests {
             confine_provider_path(&home, tmp.path().join("outside.yaml").to_str().unwrap())
                 .is_none()
         );
-        assert!(confine_provider_path(&home, ".etags/entry").is_none());
+        assert!(confine_provider_path(&home, "etag-cache/entry").is_none());
+        assert!(confine_provider_path(&home, "./ETAG-CACHE/entry").is_none());
         assert!(confine_provider_path(&home, ".").is_none());
         assert!(confine_provider_path(&home, "").is_none());
 
@@ -785,6 +926,79 @@ mod tests {
             assert!(confine_provider_path(&home, "./link.yaml").is_none());
         }
         Ok(())
+    }
+
+    #[test]
+    fn normalize_windows_provider_path_handles_slashes_verbatim_and_case() {
+        let verbatim = r"\\?\C:\Users\Alice\AppData\Roaming\clash-club\work";
+        let unc = r"\\?\UNC\fileserver\share\clash-club\work";
+
+        assert_eq!(
+            normalize_windows_provider_path_str(&[verbatim], "./api-huacloud-profile.yaml"),
+            Some("api-huacloud-profile.yaml".into())
+        );
+        assert_eq!(
+            normalize_windows_provider_path_str(&[verbatim], "./tmp-local.yaml"),
+            Some("tmp-local.yaml".into())
+        );
+        assert_eq!(
+            normalize_windows_provider_path_str(&[verbatim], r".\tmp-local.yaml"),
+            Some("tmp-local.yaml".into())
+        );
+        assert_eq!(
+            normalize_windows_provider_path_str(&[verbatim], "./providers/sub.yaml"),
+            Some(r"providers\sub.yaml".into())
+        );
+        assert_eq!(
+            normalize_windows_provider_path_str(
+                &[verbatim],
+                "./providers/../api-huacloud-profile.yaml"
+            ),
+            Some("api-huacloud-profile.yaml".into())
+        );
+        assert_eq!(
+            normalize_windows_provider_path_str(
+                &[verbatim],
+                r"C:\Users\Alice\AppData\Roaming\clash-club\work\api-huacloud-profile.yaml"
+            ),
+            Some("api-huacloud-profile.yaml".into())
+        );
+        assert_eq!(
+            normalize_windows_provider_path_str(
+                &[verbatim],
+                "c:/users/alice/appdata/roaming/clash-club/work/providers/sub.yaml"
+            ),
+            Some(r"providers\sub.yaml".into())
+        );
+        assert_eq!(
+            normalize_windows_provider_path_str(
+                &[unc],
+                r"\\FILESERVER\Share\clash-club\work\tmp-local.yaml"
+            ),
+            Some("tmp-local.yaml".into())
+        );
+
+        for rejected in [
+            "",
+            ".",
+            "../outside.yaml",
+            "providers/../../outside.yaml",
+            "./etag-cache/item",
+            "ETAG-CACHE\\item",
+            r"C:\Users\Alice\outside.yaml",
+            r"C:\Users\Alice\AppData\Roaming\clash-club\work_other\api-huacloud-profile.yaml",
+            "C:relative.yaml",
+            "/root-relative.yaml",
+            r"\root-relative.yaml",
+            r"\\?\C:\Users\Alice\AppData\Roaming\clash-club\work\./api-huacloud-profile.yaml",
+            "foo.yaml:stream",
+        ] {
+            assert_eq!(
+                normalize_windows_provider_path_str(&[verbatim], rejected),
+                None,
+                "expected None for {rejected:?}"
+            );
+        }
     }
 
     #[test]

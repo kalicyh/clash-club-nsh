@@ -112,6 +112,42 @@ impl Preview {
     }
 }
 
+fn open_work_dir(s: State, profile_id: String) {
+    let info = s.status.with_untracked(|v| {
+        v.as_ref()
+            .map(|st| (st.root.clone(), st.config.app["diffWorkDir"] == true))
+    });
+    let (root, diff) = match info {
+        Some(pair) => pair,
+        None => match storage::data_dir() {
+            Ok(root) => (root, false),
+            Err(err) => {
+                s.error(err.to_string());
+                return;
+            }
+        },
+    };
+    let target = if diff && !profile_id.is_empty() && profile_id != "default" {
+        storage::child(&root, &format!("work/{profile_id}"))
+            .or_else(|_| storage::child(&root, "work"))
+            .unwrap_or_else(|_| root.clone())
+    } else {
+        storage::child(&root, "work").unwrap_or_else(|_| root.clone())
+    };
+    let existing = if target.is_dir() || (storage::private_dir(&target).is_ok() && target.is_dir())
+    {
+        target
+    } else {
+        root
+    };
+    let open_target = storage::display_path(&existing);
+    spawn(async move {
+        if let Err(e) = open_path(open_target).await {
+            s.error(e)
+        }
+    });
+}
+
 fn node(s: State, n: ProfileNode) -> View {
     let p = s.preview;
     let name = n.name.clone();
@@ -448,12 +484,25 @@ pub(super) fn panel(s: State) -> View {
         .child(when(
             move || p.partial.get(),
             move || {
+                let hint = computed(move || {
+                    let diff = s.config().is_some_and(|c| c.app["diffWorkDir"] == true);
+                    if diff {
+                        let id = p.id.get();
+                        if !id.is_empty() && id != "default" {
+                            return format!(
+                                "部分外部节点集未加载（远程集合尚未缓存或本地文件不可读）。本地 type: file 集合请放在工作目录 work/{id}/ 下。"
+                            );
+                        }
+                    }
+                    "部分外部节点集未加载（远程集合尚未缓存或本地文件不可读）。本地 type: file 集合请放在内核工作目录 work/ 下。".to_owned()
+                });
                 row()
                     .gap(px(8.))
-                    .child(
-                        secondary("部分外部节点集未加载（远程集合尚未缓存或本地文件不可读）。")
-                            .flex_1(),
-                    )
+                    .items_center()
+                    .child(secondary(move || hint.get()).flex_1())
+                    .child(button("打开工作目录", move || {
+                        open_work_dir(s, p.id.get_untracked())
+                    }))
                     .child(button("重新加载", move || p.request(s, vec![])))
             },
         ))

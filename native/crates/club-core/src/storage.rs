@@ -83,6 +83,115 @@ pub fn checked_id(id: &str) -> Result<&str> {
     Ok(id)
 }
 
+/// Returns a user- and shell-friendly path without Windows verbatim `\\?\`
+/// prefixes whenever safe to simplify.
+pub fn display_path(path: &Path) -> PathBuf {
+    dunce::simplified(path).to_path_buf()
+}
+
+pub(crate) fn normalize_absolute(path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    let mut depth = 0usize;
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
+            Component::RootDir => out.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::Normal(part) => {
+                if part == "." || part == ".." {
+                    return None;
+                }
+                #[cfg(windows)]
+                if part.to_str().is_some_and(|s| s.contains(['/', '\\'])) {
+                    return None;
+                }
+                out.push(part);
+                depth += 1;
+            }
+            Component::ParentDir => {
+                depth = depth.checked_sub(1)?;
+                out.pop();
+            }
+        }
+    }
+    Some(out)
+}
+
+#[cfg(windows)]
+fn windows_normal_eq(a: &std::ffi::OsStr, b: &std::ffi::OsStr) -> bool {
+    if a == b {
+        return true;
+    }
+    match (a.to_str(), b.to_str()) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b) || a.to_lowercase() == b.to_lowercase(),
+        _ => false,
+    }
+}
+
+#[cfg(windows)]
+fn windows_prefix_eq(a: std::path::Prefix<'_>, b: std::path::Prefix<'_>) -> bool {
+    use std::path::Prefix;
+    match (a, b) {
+        (
+            Prefix::Disk(da) | Prefix::VerbatimDisk(da),
+            Prefix::Disk(db) | Prefix::VerbatimDisk(db),
+        ) => da.eq_ignore_ascii_case(&db),
+        (
+            Prefix::UNC(sa, sha) | Prefix::VerbatimUNC(sa, sha),
+            Prefix::UNC(sb, shb) | Prefix::VerbatimUNC(sb, shb),
+        ) => windows_normal_eq(sa, sb) && windows_normal_eq(sha, shb),
+        (Prefix::Verbatim(va), Prefix::Verbatim(vb)) => windows_normal_eq(va, vb),
+        (Prefix::DeviceNS(da), Prefix::DeviceNS(db)) => windows_normal_eq(da, db),
+        _ => false,
+    }
+}
+
+/// Strips `root` from absolute `candidate` after lexical normalization.
+/// On Windows, treats `\\?\` / `\\?\UNC\` verbatim prefixes as equivalent to
+/// standard disk/UNC prefixes and compares drive letters and segments
+/// case-insensitively.
+pub(crate) fn strip_confined_prefix(candidate: &Path, root: &Path) -> Option<PathBuf> {
+    let norm_candidate = normalize_absolute(candidate)?;
+    let norm_root = normalize_absolute(root)?;
+    #[cfg(windows)]
+    {
+        let mut cand_it = norm_candidate.components();
+        for root_comp in norm_root.components() {
+            let cand_comp = cand_it.next()?;
+            let matched = match (cand_comp, root_comp) {
+                (Component::Prefix(a), Component::Prefix(b)) => {
+                    windows_prefix_eq(a.kind(), b.kind())
+                }
+                (Component::RootDir, Component::RootDir) => true,
+                (Component::Normal(a), Component::Normal(b)) => windows_normal_eq(a, b),
+                _ => false,
+            };
+            if !matched {
+                return None;
+            }
+        }
+        let mut rel = PathBuf::new();
+        for comp in cand_it {
+            match comp {
+                Component::Normal(part) => rel.push(part),
+                Component::CurDir => {}
+                _ => return None,
+            }
+        }
+        Some(rel)
+    }
+    #[cfg(not(windows))]
+    {
+        norm_candidate
+            .strip_prefix(&norm_root)
+            .ok()
+            .map(Path::to_path_buf)
+    }
+}
+
 pub fn child(root: &Path, relative: &str) -> Result<PathBuf> {
     ensure!(
         !relative.is_empty() && !relative.contains(['\\', ':', '\0']) && !relative.starts_with('/'),
@@ -413,6 +522,68 @@ mod tests {
         {
             std::os::unix::fs::symlink(root.path(), root.path().join("link"))?;
             assert!(child(root.path(), "link/file").is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn strip_confined_prefix_normalizes_and_rejects_sibling_or_escape() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let work = root.path().join("work");
+        assert_eq!(
+            strip_confined_prefix(&work.join("providers/../nodes.yaml"), &work),
+            Some(PathBuf::from("nodes.yaml"))
+        );
+        assert_eq!(
+            strip_confined_prefix(&work.join("providers/sub.yaml"), &work),
+            Some(PathBuf::from("providers/sub.yaml"))
+        );
+        assert!(strip_confined_prefix(&root.path().join("work_other/nodes.yaml"), &work).is_none());
+        assert!(strip_confined_prefix(&work.join("../outside.yaml"), &work).is_none());
+        assert!(strip_confined_prefix(Path::new("relative.yaml"), &work).is_none());
+
+        #[cfg(windows)]
+        {
+            let verbatim_home = Path::new(r"\\?\C:\Users\Alice\AppData\Roaming\clash-club\work");
+            assert_eq!(
+                strip_confined_prefix(
+                    Path::new(
+                        r"C:\Users\Alice\AppData\Roaming\clash-club\work\api-huacloud-profile.yaml"
+                    ),
+                    verbatim_home,
+                ),
+                Some(PathBuf::from("api-huacloud-profile.yaml"))
+            );
+            assert_eq!(
+                strip_confined_prefix(
+                    Path::new(
+                        "c:/users/alice/appdata/roaming/clash-club/work/providers/tmp-local.yaml"
+                    ),
+                    verbatim_home,
+                ),
+                Some(PathBuf::from(r"providers\tmp-local.yaml"))
+            );
+            assert!(
+                strip_confined_prefix(
+                    Path::new(r"C:\Users\Alice\AppData\Roaming\clash-club\work_other\a.yaml"),
+                    verbatim_home,
+                )
+                .is_none()
+            );
+            assert!(
+                strip_confined_prefix(
+                    Path::new(r"\\?\C:\Users\Alice\AppData\Roaming\clash-club\work\..\escape.yaml"),
+                    verbatim_home,
+                )
+                .is_none()
+            );
+            assert!(
+                strip_confined_prefix(
+                    Path::new(r"\\?\C:\Users\Alice\AppData\Roaming\clash-club\work\a/b.yaml"),
+                    verbatim_home,
+                )
+                .is_none()
+            );
         }
         Ok(())
     }

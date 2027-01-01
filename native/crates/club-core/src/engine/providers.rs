@@ -76,24 +76,20 @@ fn target(home: &Path, info: &Value) -> Result<(PathBuf, String)> {
         "仅支持外部文本集合"
     );
     let path = Path::new(string(info, "path"));
-    let rel = dunce::simplified(path)
-        .strip_prefix(dunce::simplified(home))
-        .or_else(|_| {
+    let rel = storage::strip_confined_prefix(path, home)
+        .or_else(|| {
             home.canonicalize()
                 .ok()
-                .and_then(|root| {
-                    dunce::simplified(path)
-                        .strip_prefix(dunce::simplified(&root))
-                        .ok()
-                })
-                .context("集合路径不在内核工作目录内")
-        })?;
+                .and_then(|root| storage::strip_confined_prefix(path, &root))
+        })
+        .context("集合路径不在内核工作目录内")?;
     let relative = rel.to_str().context("集合路径无效")?.replace('\\', "/");
     let lower = relative.to_ascii_lowercase();
     ensure!(
         !lower.starts_with("profiles/")
             && !lower.starts_with("mesh/")
             && !lower.starts_with("mitm/")
+            && !lower.starts_with("etag-cache/")
             && !lower.starts_with('.')
             && !matches!(
                 lower.as_str(),
@@ -254,7 +250,12 @@ mod tests {
         fs::write(dir.join("unrelated"), "keep")?;
         assert!(scope(home, "profile-a", false).is_err());
         fs::write(home.join("config.yaml"), "secret")?;
+        fs::write(home.join("api-huacloud-profile.yaml"), "proxies: []")?;
         let info = |path: &str| json!({"vehicleType":"File","path":home.join(path)});
+        assert_eq!(
+            target(home, &info("api-huacloud-profile.yaml"))?.1,
+            "api-huacloud-profile.yaml"
+        );
         for path in [
             "config.yaml",
             "../config.yaml",

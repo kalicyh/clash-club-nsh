@@ -1079,6 +1079,39 @@ fn merge_control(
     Ok(())
 }
 
+#[cfg(any(windows, test))]
+fn normalize_runtime_provider_paths_for_windows(profile: &mut Value, work_dir: &std::path::Path) {
+    for section in ["proxy-providers", "rule-providers"] {
+        let Some(entries) = profile.get_mut(section).and_then(Value::as_object_mut) else {
+            continue;
+        };
+        for entry in entries.values_mut() {
+            let Some(obj) = entry.as_object_mut() else {
+                continue;
+            };
+            let is_external = obj
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| matches!(kind, "file" | "http"));
+            if !is_external {
+                continue;
+            }
+            let Some(raw) = obj
+                .get("path")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            else {
+                continue;
+            };
+            if let Some(normalized) =
+                crate::engine::api::preview::normalize_windows_provider_path(work_dir, raw)
+            {
+                obj.insert("path".into(), Value::String(normalized));
+            }
+        }
+    }
+}
+
 impl Draft {
     pub(crate) fn profile(&self, ws: &Workspace, id: &str) -> Result<Value> {
         let item = self.catalog.item(Kind::Profile, id)?;
@@ -1469,6 +1502,10 @@ impl Draft {
         if include_device_sections {
             super::mesh::resolve(&mut profile, id, &smart_renames)?;
             super::mitm::resolve(&mut profile)?;
+            #[cfg(windows)]
+            if let Ok(work_dir) = crate::engine::process::CoreFiles::work_dir(ws, c, id) {
+                normalize_runtime_provider_paths_for_windows(&mut profile, &work_dir);
+            }
         }
         Ok((profile, guard && c.app["controlDns"] == true))
     }
@@ -2371,5 +2408,67 @@ function main(config, ctx) {
             json!(["udp://127.0.0.1:7874#RemoteProxy", "127.0.0.1:5353"])
         );
         Ok(())
+    }
+
+    #[test]
+    fn windows_runtime_provider_path_normalization_cleans_relative_and_keeps_escapes() {
+        let work = std::path::Path::new(r"\\?\C:\Users\Alice\AppData\Roaming\clash-club\work");
+        let mut cfg = json!({
+            "proxy-providers": {
+                "Flower_SS": {
+                    "type": "file",
+                    "path": "./api-huacloud-profile.yaml",
+                    "interval": 300
+                },
+                "Local": {
+                    "type": "file",
+                    "path": "./tmp-local.yaml"
+                },
+                "SubDir": {
+                    "type": "http",
+                    "url": "https://example.invalid/sub.yaml",
+                    "path": "./providers/sub.yaml"
+                },
+                "Escape": {
+                    "type": "file",
+                    "path": "../outside.yaml"
+                },
+                "Inline": {
+                    "type": "inline",
+                    "payload": []
+                }
+            },
+            "rule-providers": {
+                "Ads": {
+                    "type": "file",
+                    "behavior": "domain",
+                    "path": "./ruleset/ads.yaml"
+                }
+            }
+        });
+
+        normalize_runtime_provider_paths_for_windows(&mut cfg, work);
+
+        assert_eq!(
+            cfg["proxy-providers"]["Flower_SS"]["path"],
+            json!("api-huacloud-profile.yaml")
+        );
+        assert_eq!(
+            cfg["proxy-providers"]["Local"]["path"],
+            json!("tmp-local.yaml")
+        );
+        assert_eq!(
+            cfg["proxy-providers"]["SubDir"]["path"],
+            json!(r"providers\sub.yaml")
+        );
+        // Escaping paths remain unchanged so Concord still rejects them.
+        assert_eq!(
+            cfg["proxy-providers"]["Escape"]["path"],
+            json!("../outside.yaml")
+        );
+        assert_eq!(
+            cfg["rule-providers"]["Ads"]["path"],
+            json!(r"ruleset\ads.yaml")
+        );
     }
 }

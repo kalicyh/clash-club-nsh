@@ -1,6 +1,6 @@
 //! Concord uses private IPC. Its authenticated loopback controller supplies
 //! rule flags and fallback streams.
-pub(super) mod preview;
+pub(crate) mod preview;
 mod proxies;
 pub(super) use proxies::{PageCache, ProxyWatch};
 mod resources;

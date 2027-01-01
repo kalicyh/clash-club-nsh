@@ -1802,7 +1802,9 @@ pub(super) fn appearance(s: State) -> View {
 }
 
 fn backup(s: State) -> View {
-    let location = s.status.with(|v| v.as_ref().unwrap().root.clone());
+    let location = s
+        .status
+        .with(|v| crate::storage::display_path(&v.as_ref().unwrap().root));
     let path = location.display().to_string();
     let directory = list::action("打开数据目录", move || {
         let path = location.clone();
