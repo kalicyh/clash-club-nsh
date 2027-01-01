@@ -691,6 +691,55 @@ pub enum Widget {
 }
 
 impl Widget {
+    /// Normalizes the pre-`02539633` default `ServiceLayout.items` order
+    /// (`ChatGpt`, `Claude`, `Discord`, `Bilibili`) to the current default so
+    /// unmodified historical Sunset themes match their registered upgrade
+    /// digests.
+    pub(super) fn normalize_legacy_default_services(&mut self) -> bool {
+        const LEGACY_DEFAULT: [Target; 4] = [
+            Target::ChatGpt,
+            Target::Claude,
+            Target::Discord,
+            Target::Bilibili,
+        ];
+        match self {
+            Self::Slot {
+                name: Slot::Services,
+                options: Some(opts),
+            } => {
+                if opts.items.len() == LEGACY_DEFAULT.len()
+                    && opts
+                        .items
+                        .iter()
+                        .zip(LEGACY_DEFAULT)
+                        .all(|(id, target)| *id == ServiceId::Builtin(target))
+                {
+                    opts.items = ServiceLayout::default().items;
+                    true
+                } else {
+                    false
+                }
+            }
+            Self::Row { children, .. }
+            | Self::Stack { children, .. }
+            | Self::Card { children, .. }
+            | Self::Section { children, .. } => {
+                let mut changed = false;
+                for child in children {
+                    changed |= child.normalize_legacy_default_services();
+                }
+                changed
+            }
+            Self::Banner { content, .. } => content.normalize_legacy_default_services(),
+            Self::When { yes, no, .. } => {
+                let a = yes.normalize_legacy_default_services();
+                let b = no.normalize_legacy_default_services();
+                a || b
+            }
+            _ => false,
+        }
+    }
+
     fn any(&self, test: fn(&Widget) -> bool) -> bool {
         test(self)
             || match self {

@@ -368,12 +368,37 @@ impl Plugin {
             ],
             _ => return Ok(false),
         };
-        let hash: String = digest(&SHA256, &serde_json::to_vec(self)?)
-            .as_ref()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        if !expected.contains(&hash.as_str()) {
+        let digest_hex = |plugin: &Self| -> Result<String> {
+            Ok(digest(&SHA256, &serde_json::to_vec(plugin)?)
+                .as_ref()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect())
+        };
+        let hash = digest_hex(self)?;
+        let matched = if expected.contains(&hash.as_str()) {
+            true
+        } else {
+            let mut normalized = self.clone();
+            let mut changed = false;
+            if let Some(layouts) = &mut normalized.layouts {
+                for widget in layouts.wide.iter_mut().chain(layouts.compact.iter_mut()) {
+                    changed |= widget.normalize_legacy_default_services();
+                }
+            }
+            for page in normalized.pages.values_mut() {
+                for widget in page
+                    .layouts
+                    .wide
+                    .iter_mut()
+                    .chain(page.layouts.compact.iter_mut())
+                {
+                    changed |= widget.normalize_legacy_default_services();
+                }
+            }
+            changed && expected.contains(&digest_hex(&normalized)?.as_str())
+        };
+        if !matched {
             return Ok(false);
         }
         let Some(current) = bundled_sunset() else {
@@ -755,13 +780,15 @@ impl Store {
                         false
                     }
                 })
-            } else if let Some((_, bundled)) = EXAMPLES.iter().find(|(_, b)| b.id == plugin.id)
-                && plugin.author == "Clash Party 示例"
-            {
-                plugin.author.clone_from(&bundled.author);
-                true
             } else {
-                plugin.upgrade_sunset()?
+                let mut author_updated = false;
+                if let Some((_, bundled)) = EXAMPLES.iter().find(|(_, b)| b.id == plugin.id)
+                    && plugin.author == "Clash Party 示例"
+                {
+                    plugin.author.clone_from(&bundled.author);
+                    author_updated = true;
+                }
+                plugin.upgrade_sunset()? || author_updated
             };
             if upgraded && let Some(prefs) = store.preferences.get_mut(&plugin.id) {
                 prefs.reconcile(plugin);

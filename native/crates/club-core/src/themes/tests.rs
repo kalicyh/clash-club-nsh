@@ -426,6 +426,55 @@ fn only_unmodified_sunset_gets_the_new_pages() -> Result<()> {
     let before_more = compiler::compile(&sunset_151())?;
     base.select(&before_more).save(dir.path())?;
     assert_eq!(Store::load(dir.path())?, base.select(&current));
+    // Pre-02539633 installs saved Sunset 1.5.1 with the legacy default service
+    // order (`chatgpt, claude, discord, bilibili`) and without `mitm` in
+    // `settingsPage`. Unmodified copies must still auto-upgrade to current,
+    // while user-customized copies must remain untouched.
+    let mut legacy_151 = before_more.clone();
+    if let Some(items) = &mut legacy_151.settings_page {
+        items.retain(|item| *item != SettingsItem::Link(Destination::Builtin(Page::Mitm)));
+    }
+    fn set_legacy_services(widget: &mut Widget) {
+        use crate::engine::probe::Target;
+        match widget {
+            Widget::Slot {
+                name: Slot::Services,
+                options: Some(opts),
+            } => {
+                opts.items = [
+                    Target::ChatGpt,
+                    Target::Claude,
+                    Target::Discord,
+                    Target::Bilibili,
+                ]
+                .into_iter()
+                .map(ServiceId::Builtin)
+                .collect();
+            }
+            Widget::Row { children, .. }
+            | Widget::Stack { children, .. }
+            | Widget::Card { children, .. }
+            | Widget::Section { children, .. } => children.iter_mut().for_each(set_legacy_services),
+            Widget::Banner { content, .. } => set_legacy_services(content),
+            Widget::When { yes, no, .. } => {
+                set_legacy_services(yes);
+                set_legacy_services(no);
+            }
+            _ => {}
+        }
+    }
+    if let Some(layouts) = &mut legacy_151.layouts {
+        for widget in layouts.wide.iter_mut().chain(layouts.compact.iter_mut()) {
+            set_legacy_services(widget);
+        }
+    }
+    base.select(&legacy_151).save(dir.path())?;
+    assert_eq!(Store::load(dir.path())?, base.select(&current));
+    let mut modified_legacy_151 = legacy_151;
+    modified_legacy_151.css_vars["dark"]["ring"] = "#123456".into();
+    let custom_legacy = base.select(&modified_legacy_151);
+    custom_legacy.save(dir.path())?;
+    assert_eq!(Store::load(dir.path())?, custom_legacy);
     let before_plugins = compiler::compile(&sunset_150())?;
     base.select(&before_plugins).save(dir.path())?;
     assert_eq!(Store::load(dir.path())?, base.select(&current));
