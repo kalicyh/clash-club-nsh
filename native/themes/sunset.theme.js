@@ -4,7 +4,7 @@ defineTheme({
   apiVersion: 1,
   id: 'example.sunset',
   name: '日落橘猫',
-  version: '1.6.0',
+  version: '1.7.0',
   author: 'Clash Party',
   fullBleed: true,
   dashboardScroll: false,
@@ -68,7 +68,7 @@ defineTheme({
     return { columns: compact ? 2 : 3, fields: ['state', 'name', 'protocol'] }
   },
   settingsPage(items) {
-    return items.filter((item) => item !== 'tailscale')
+    return items.filter((item) => item !== 'tailscale' && item !== 'mitm')
   },
   pages: {
     more: {
@@ -111,6 +111,7 @@ defineTheme({
             ['custom:preferences', ui.preview('navigation')]
           ],
           [
+            ['mitm', ui.preview('mitm')],
             ['logs', ui.text('实时内核运行事件与排错记录', 'muted', 13)],
             ['providers', ui.text('管理外部规则集、节点集与地理数据', 'muted', 13)]
           ]

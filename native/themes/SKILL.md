@@ -84,7 +84,7 @@ defineTheme({
   - `ui.section({ title: '分组名', expanded: true }, ...children)` — renders an animated collapsible group with a vertical guide line.
 - Navigation:
   - `ui.nav(page, style?, options?)` where `style` is `'sidebar' | 'pill' | 'tab' | 'icon' | 'tile' | 'button'`.
-  - Valid `ThemePage`s: `'overview' | 'proxies' | 'profiles' | 'connections' | 'traffic' | 'portrait' | 'rules' | 'providers' | 'logs' | 'overrides' | 'core' | 'proxy' | 'tun' | 'dns' | 'sniffer' | 'tailscale' | 'settings'`.
+  - Valid `ThemePage`s: `'overview' | 'proxies' | 'profiles' | 'connections' | 'traffic' | 'portrait' | 'rules' | 'providers' | 'logs' | 'overrides' | 'core' | 'proxy' | 'tun' | 'dns' | 'sniffer' | 'mitm' | 'tailscale' | 'settings'`.
 - Native Slots (`ui.slot(name)`):
   - Window / Chrome: `'brand'`, `'power'`, `'commands'`, `'themes'`, `'pin'`, `'status'`, `'title'`
   - Dashboard / Controls: `'engine'`, `'segments'`, `'network'`, `'modes'`, `'switches'`, `'subscription'`, `'profile'`, `'traffic'`, `'controls'`, `'check'`, `'restart'`, `'reload'`, `'currentRoute'`, `'routes'`, `'node'`, `'exit'`, `'quota'`, `'services'`

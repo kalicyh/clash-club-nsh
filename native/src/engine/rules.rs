@@ -129,6 +129,7 @@ mod tests {
         let root = tmp.path();
         let session = Session {
             running: None,
+            work_dir: root.to_path_buf(),
             proxy_port: None,
             assets: storage::assets()?,
             current: String::new(),

@@ -212,6 +212,44 @@ pub(super) fn preview(s: State, kind: Preview) -> View {
             Preview::Overrides => overrides(&c),
             Preview::Dns => dns(s, &c),
             Preview::Sniffer => sniffer(&c),
+            Preview::Mitm => {
+                let enabled = crate::config::mitm::enabled(&c.control);
+                let host_count = crate::config::mitm::hostnames(&c.control).len();
+                let modules = crate::config::mitm::modules(&c.control);
+                let active_modules = modules
+                    .iter()
+                    .filter(|m| m["enabled"].as_bool().unwrap_or(true))
+                    .count();
+                let ca = s.mitm_ca.get();
+                let allow_untrusted = crate::config::mitm::decrypt_untrusted(&c.control);
+                let ca_label = if ca.problem.is_some() {
+                    "CA 异常"
+                } else if !ca.exists {
+                    "未创建 CA"
+                } else if ca.trusted {
+                    "CA 已信任"
+                } else if allow_untrusted {
+                    "未信任也解密"
+                } else {
+                    "CA 未信任"
+                };
+                let mut tags = row()
+                    .gap(px(6.))
+                    .child(tag(format!("{active_modules} 模块"), accent()))
+                    .child(tag(format!("{host_count} 主机名"), muted()));
+                if crate::config::mitm::h2(&c.control) {
+                    tags = tags.child(tag("H2", good()));
+                }
+                view()
+                    .gap(px(9.))
+                    .child(
+                        row()
+                            .child(status(enabled))
+                            .child(divider())
+                            .child(secondary(ca_label).truncate()),
+                    )
+                    .child(tags)
+            }
             Preview::Tailscale => {
                 let ts = &c.control["mesh"]["tailscale"];
                 let proxy = match crate::config::mesh::dialer(&c) {

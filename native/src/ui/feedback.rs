@@ -68,6 +68,25 @@ impl Intent {
             ),
             A::Change(Change::RuleOverrides { .. }) => Self::Save("已保存规则覆写".into()),
             A::Change(Change::Tailscale(..)) => Self::Save("已保存 Tailscale 设置".into()),
+            A::Change(Change::MitmField(..)) => Self::Save("已保存 MITM 设置".into()),
+            A::Change(Change::MitmModule { index, .. }) => Self::Save(
+                if index.is_some() {
+                    "已保存 MITM 模块"
+                } else {
+                    "已添加 MITM 模块"
+                }
+                .into(),
+            ),
+            A::Change(Change::MitmToggleModule { enabled, .. }) => Self::Save(
+                if *enabled {
+                    "已启用 MITM 模块"
+                } else {
+                    "已停用 MITM 模块"
+                }
+                .into(),
+            ),
+            A::Change(Change::MitmRemoveModule { .. }) => Self::Save("已移除 MITM 模块".into()),
+            A::Change(Change::MitmImportModule(_)) => Self::Save("已导入本地 MITM 模块".into()),
             A::Change(Change::Rename(_, _, name)) => {
                 let trimmed = name.trim();
                 Self::Save(if trimmed.is_empty() {

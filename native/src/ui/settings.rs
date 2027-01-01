@@ -409,7 +409,6 @@ fn core(s: State) -> View {
                     )
                 },
             ))
-            .child(mitm::settings(s))
             .child(when(move || s.running(), move || maintenance(s)))
             .child(smart_settings(s))
             .child(list::group(
@@ -1897,7 +1896,7 @@ fn link(s: State, page: Page) -> View {
     let badge = match page {
         Page::Plugins => Badge::Amber,
         Page::Themes => Badge::Teal,
-        Page::ThemeSettings => Badge::Violet,
+        Page::Mitm | Page::ThemeSettings => Badge::Violet,
         _ => Badge::Blue,
     };
     let (action, content) = if page == Page::Themes {

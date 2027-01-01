@@ -14,7 +14,9 @@ pub mod capture;
 mod certificate;
 mod modules;
 mod script;
+pub mod trust;
 pub use script::Review;
+pub use trust::{CaStatus, MitmRuntimeGate, apply_runtime_gate, inspect_ca_on_disk};
 
 #[derive(Clone)]
 pub enum Request {

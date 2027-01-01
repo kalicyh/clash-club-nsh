@@ -91,6 +91,7 @@ impl Inspector {
             binary,
             dir: scratch.path().to_owned(),
             selections: None,
+            mitm_trusted_ca: None,
         };
         let mut inspector = files.inspector(None).await?;
         inspector._scratch = Some(scratch);

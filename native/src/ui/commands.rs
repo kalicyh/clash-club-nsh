@@ -2,7 +2,7 @@ use super::*;
 use nsh_base::{CommandEntry, CommandItem, command, dialog};
 use nsh_core::keymap::When;
 
-const PAGES: [(Page, &str); 19] = [
+const PAGES: [(Page, &str); 20] = [
     (Page::Overview, "overview 首页 网络状态"),
     (Page::Profiles, "profiles 线路 订阅管理"),
     (Page::Proxies, "proxies 切换节点 测速"),
@@ -18,6 +18,10 @@ const PAGES: [(Page, &str); 19] = [
     (Page::Tun, "tun 虚拟网卡"),
     (Page::Dns, "dns 域名解析"),
     (Page::Sniffer, "sniffer 域名嗅探"),
+    (
+        Page::Mitm,
+        "mitm https 解密 证书 ca 模块 主机名 hostname quic h2 回环 抓包",
+    ),
     (
         Page::Tailscale,
         "tailscale headscale 组网 前置代理 出口节点",

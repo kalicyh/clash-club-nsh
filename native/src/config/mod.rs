@@ -6,6 +6,7 @@ pub(crate) mod compile;
 pub mod core;
 pub mod local;
 pub mod mesh;
+pub mod mitm;
 mod removal;
 pub mod rule_edits;
 pub(crate) use removal::Removal;

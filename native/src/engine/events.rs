@@ -38,6 +38,7 @@ pub enum Page {
     Tun,
     Dns,
     Sniffer,
+    Mitm,
     Tailscale,
     #[serde(skip)]
     TailscaleStatus,
@@ -81,6 +82,22 @@ pub struct Editor {
 pub enum Change {
     Set(Value),
     Tailscale(u64, crate::config::mesh::Field, String),
+    MitmField(u64, crate::config::mitm::Field, String),
+    MitmModule {
+        revision: u64,
+        index: Option<usize>,
+        draft: crate::config::mitm::ModuleDraft,
+    },
+    MitmToggleModule {
+        revision: u64,
+        index: usize,
+        enabled: bool,
+    },
+    MitmRemoveModule {
+        revision: u64,
+        index: usize,
+    },
+    MitmImportModule(PathBuf),
     Settings(Value),
     UserAgentPreset {
         id: Option<String>,
@@ -206,6 +223,7 @@ pub enum Action {
     CustomService(Box<CustomServiceAction>),
     FilterGroup(Box<FilterGroupAction>),
     Uwp(super::uwp::UwpAction),
+    RefreshMitmCa,
     LocalHttp(super::mitm::capture::Command),
 }
 
@@ -312,6 +330,7 @@ pub enum Event {
         copy: bool,
     },
     MeshTargets(u64, Arc<[crate::config::mesh::Target]>),
+    MitmCa(super::mitm::CaStatus),
     MitmModules(Arc<super::mitm::Modules>),
     ReviewScript(super::mitm::Review),
     LocalHttp(Option<Arc<super::mitm::capture::Report>>),

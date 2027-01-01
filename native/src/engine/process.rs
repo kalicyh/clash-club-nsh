@@ -30,6 +30,7 @@ pub struct CoreFiles {
     pub binary: PathBuf,
     pub dir: PathBuf,
     selections: Option<PathBuf>,
+    pub(crate) mitm_trusted_ca: Option<String>,
 }
 
 // A rollback only has the old listener settings in memory. Its groups must
@@ -99,6 +100,7 @@ impl CoreFiles {
             } else {
                 None
             },
+            mitm_trusted_ca: None,
         })
     }
 
@@ -120,6 +122,9 @@ impl CoreFiles {
             if ts["enable"] == true && !ts["inbound"].is_null() {
                 whole["tailscaleInbound"] = ts["inbound"].clone();
             }
+        }
+        if let Some(trusted_ca) = &self.mitm_trusted_ca {
+            whole["options"]["mitmTrustedCa"] = json!(trusted_ca);
         }
         let Some(path) = &self.selections else {
             return Ok(params);
@@ -663,6 +668,7 @@ mod patch_tests {
             binary: PathBuf::new(),
             dir: dir.path().into(),
             selections: None,
+            mitm_trusted_ca: None,
         };
         files.write_config("mesh: {tailscale: {enable: true, inbound: {tcp: [8080]}}}\n")?;
         let mut cfg =
@@ -714,6 +720,7 @@ mod patch_tests {
             binary: PathBuf::new(),
             dir: dir.path().into(),
             selections: Some(saved),
+            mitm_trusted_ca: None,
         };
         let mut cfg = json!({"proxy-groups":[
             {"name":"g","proxies":["node"]},

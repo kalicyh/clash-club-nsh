@@ -352,6 +352,7 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let mut session = Session {
             running: None,
+            work_dir: temp.path().to_path_buf(),
             proxy_port: None,
             assets: storage::assets()?,
             current: String::new(),

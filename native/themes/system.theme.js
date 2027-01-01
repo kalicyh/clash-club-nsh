@@ -5,7 +5,7 @@ defineTheme({
   id: 'example.system',
   name: '系统原生',
   author: 'Clash Club',
-  version: '1.5.3',
+  version: '1.5.4',
   systemAccent: true,
   windowBackdrop: 'window',
   fullBleed: true,
@@ -47,7 +47,7 @@ defineTheme({
     /** @type {ThemePage[]} */
     const analysisPages = ['rules', 'traffic', 'portrait', 'logs']
     /** @type {ThemePage[]} */
-    const networkPages = ['proxy', 'tun', 'dns', 'sniffer', 'tailscale']
+    const networkPages = ['proxy', 'tun', 'dns', 'sniffer', 'mitm', 'tailscale']
     /** @type {ThemePage[]} */
     const kernelPages = ['providers', 'overrides', 'plugins', 'core']
     const sidebar = compact

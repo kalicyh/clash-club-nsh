@@ -95,6 +95,7 @@ impl Page {
             Self::Tun => "虚拟网卡",
             Self::Dns => "DNS",
             Self::Sniffer => "域名嗅探",
+            Self::Mitm => "MITM",
             Self::Tailscale => "Tailscale 组网",
             Self::TailscaleStatus => "组网状态",
             Self::Plugins => "插件",
@@ -130,6 +131,9 @@ impl Page {
             Self::Tun => "M3 4h18v12H3zM12 16v4M8 20h8M7 10h3l2-3 2 6 2-3h2",
             Self::Dns => "M4 4h16v6H4zM4 14h16v6H4zM7 7h1M7 17h1",
             Self::Sniffer => "M3 10a7 7 0 1 0 14 0 7 7 0 1 0-14 0M15 15l6 6M7 10h2l1-2 2 4 1-2",
+            Self::Mitm => {
+                "M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3ZM9.5 12l1.8 1.8 3.5-3.8"
+            }
             Self::Tailscale | Self::TailscaleStatus => {
                 "M3 4h18v13H3zM12 17v3M8 20h8M7 10h.2M12 10h.2M17 10h.2"
             }
@@ -149,6 +153,7 @@ impl Page {
     fn content(self, s: State) -> View {
         match self {
             Self::Themes => themes::page(s),
+            Self::Mitm => mitm::page(s),
             Self::Tailscale => mesh::settings(s),
             Self::TailscaleStatus => mesh::status(s),
             Self::Plugins => plugins::page(s),
@@ -333,6 +338,8 @@ fn mode_strip(s: State, solid: bool) -> View {
 fn page_header(s: State, page: Page) -> View {
     let title = if page == Page::Proxies {
         "代理组与节点".to_owned()
+    } else if page == Page::Mitm {
+        "MITM 设置".to_owned()
     } else if page == Page::Tailscale {
         "Tailscale 设置".to_owned()
     } else {
@@ -659,6 +666,7 @@ fn page_area(s: State, page: Page) -> View {
             | Page::Tun
             | Page::Dns
             | Page::Sniffer
+            | Page::Mitm
             | Page::Core
             | Page::Tailscale
             | Page::ThemeSettings

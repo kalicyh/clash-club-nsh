@@ -822,6 +822,17 @@ fn theme_pages_cards_open_native_destinations_and_fit_the_window() -> Result<(),
             app.press("label:返回更多")?;
             app.wait_for("example.org")?;
         }
+        if app
+            .screen()
+            .layout("label:前往MITM")?
+            .is_some_and(|n| n.clipped)
+        {
+            app.scroll("label:前往内核设置", px(160.))?;
+        }
+        app.press("label:前往MITM")?;
+        app.wait_for("MITM 设置")?;
+        app.press("label:返回更多")?;
+        app.wait_for("example.org")?;
         app.press("label:前往主题设置")?;
         app.wait_for("顶部栏顺序")?;
         assert!(!app.shows("label:显示卡片预览"));
@@ -833,6 +844,7 @@ fn theme_pages_cards_open_native_destinations_and_fit_the_window() -> Result<(),
         app.press("label:应用设置")?;
         app.wait_for("打开主题商店")?;
         assert!(!app.shows("label:前往Tailscale 组网"));
+        assert!(!app.shows("label:前往MITM"));
     }
     Ok(())
 }
@@ -3564,8 +3576,9 @@ fn mesh_enabling_requires_local_confirmation() -> Result<(), String> {
     let mut app = fixture(1120., 900.);
     app.wait_for("停止内核")?;
     app.press("label:内核设置 >> nth=0")?;
-    app.wait_for("检查 MITM 配置")?;
+    app.wait_for("监听端口")?;
     assert!(!app.shows("label:启用 Tailscale"));
+    assert!(!app.shows("label:启用 MITM"));
     app.press("label:应用设置")?;
     app.wait_for("label:前往Tailscale 组网")?;
     app.press("label:前往Tailscale 组网")?;
@@ -3596,12 +3609,21 @@ fn mesh_enabling_requires_local_confirmation() -> Result<(), String> {
 fn https_diagnostic_actions_require_confirmation() -> Result<(), String> {
     let mut app = fixture(1120., 1000.);
     app.wait_for("停止内核")?;
-    app.press("label:内核设置 >> nth=0")?;
-    app.wait_for("检查 MITM 配置")?;
-    for action in ["创建本机 CA", "本机签发自检"] {
-        app.scroll("检查 MITM 配置", px(150.))?;
+    app.press("label:应用设置")?;
+    app.wait_for("label:前往MITM")?;
+    app.press("label:前往MITM")?;
+    app.wait_for("MITM 设置")?;
+    for (scroll_y, action) in [
+        (0., "label:启用 MITM"),
+        (0., "创建本机 CA"),
+        (360., "label:跳过服务器证书验证"),
+        (0., "label:本机未信任时也解密"),
+    ] {
+        if scroll_y > 0. {
+            app.scroll("启用 MITM", px(scroll_y))?;
+        }
         app.press(action)?;
-        app.wait_for("label:取消 >> nth=0")?;
+        app.wait_for("role:alertdialog")?;
         app.press("label:取消 >> nth=0")?;
     }
     app.wait_for("查看模块状态")?;
@@ -3612,7 +3634,13 @@ fn https_diagnostic_actions_require_confirmation() -> Result<(), String> {
 fn http_test_requires_a_valid_port_and_explicit_consent() -> Result<(), String> {
     let mut app = fixture(1120., 1100.);
     app.wait_for("停止内核")?;
-    app.press("label:内核设置 >> nth=0")?;
+    app.press("label:应用设置")?;
+    app.wait_for("label:前往MITM")?;
+    app.press("label:前往MITM")?;
+    app.wait_for("MITM 设置")?;
+    app.scroll("启用 MITM", px(700.))?;
+    app.press("离线检查、脚本试运行与回环抓包")?;
+    app.scroll("启用 MITM", px(400.))?;
     app.wait_for("开始回环测试")?;
     assert!(!app.screen().enabled("开始回环测试")?);
     app.type_text("label:本机 HTTP 服务端口", "8081")?;
@@ -3621,6 +3649,140 @@ fn http_test_requires_a_valid_port_and_explicit_consent() -> Result<(), String> 
     app.wait_for("label:开始本机抓包")?;
     app.press("label:取消 >> nth=0")?;
     app.wait_for("开始回环测试")?;
+    Ok(())
+}
+
+#[test]
+fn mitm_more_card_and_page_manage_options_hostnames_and_modules() -> Result<(), String> {
+    #[component]
+    fn MitmFormsFixture() -> impl IntoElement {
+        let s = sunset_state();
+        let (client, mut actions) = crate::engine::service::Client::capture();
+        s.client.replace(Some(client));
+        s.receive(Event::MitmCa(crate::engine::mitm::CaStatus {
+            exists: true,
+            key_exists: true,
+            fingerprint: Some("AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99".into()),
+            trusted: false,
+            problem: None,
+        }));
+        let task = spawn(async move {
+            while let Some((action, ticket)) = actions.recv().await {
+                let mut status = s.status.get_untracked().unwrap();
+                let changed = match action {
+                    Action::Change(Change::Set(patch)) => {
+                        crate::config::compile::merge(
+                            &mut Arc::make_mut(&mut status.config).control,
+                            patch,
+                            false,
+                        )
+                        .unwrap();
+                        true
+                    }
+                    Action::Change(Change::MitmField(rev, field, value)) => {
+                        assert_eq!(rev, status.revision);
+                        field
+                            .save(Arc::make_mut(&mut status.config), &value)
+                            .unwrap();
+                        true
+                    }
+                    Action::Change(Change::MitmModule {
+                        revision,
+                        index,
+                        draft,
+                    }) => {
+                        assert_eq!(revision, status.revision);
+                        crate::config::mitm::save_module(
+                            Arc::make_mut(&mut status.config),
+                            index,
+                            draft,
+                        )
+                        .unwrap();
+                        true
+                    }
+                    Action::Change(Change::MitmToggleModule {
+                        revision,
+                        index,
+                        enabled,
+                    }) => {
+                        assert_eq!(revision, status.revision);
+                        crate::config::mitm::toggle_module(
+                            Arc::make_mut(&mut status.config),
+                            index,
+                            enabled,
+                        )
+                        .unwrap();
+                        true
+                    }
+                    Action::Change(Change::MitmRemoveModule { revision, index }) => {
+                        assert_eq!(revision, status.revision);
+                        crate::config::mitm::remove_module(
+                            Arc::make_mut(&mut status.config),
+                            index,
+                        )
+                        .unwrap();
+                        true
+                    }
+                    _ => false,
+                };
+                if changed {
+                    status.revision += 1;
+                    s.receive(Event::Ready(status));
+                    if let Some(id) = ticket {
+                        s.receive(Event::Completed(id, Ok(())));
+                    }
+                }
+            }
+        });
+        cleanup(move || task.cancel());
+        crate::window(s)
+    }
+
+    let mut app = fixture_on(
+        Root::of::<MitmFormsFixture>(),
+        nsh_core::platform::Os::MacOs,
+        1120.,
+        920.,
+    );
+    app.press("label:更多")?;
+    app.wait_for("CA 未信任")?;
+    app.press("label:前往MITM")?;
+    app.wait_for("MITM 设置")?;
+    app.wait_for("本机 CA · 系统未信任")?;
+    app.wait_for("导出公开 CA")?;
+    app.wait_for("重新检测信任")?;
+
+    // Edit hostnames
+    app.press("label:解密主机名")?;
+    app.wait_for("label:保存主机名")?;
+    app.type_text("label:解密主机名", "*.example.com\n-login.example.com")?;
+    app.press("label:保存主机名")?;
+    app.wait_for("*.example.com, -login.example.com")?;
+
+    // Create, toggle, and remove an inline module
+    app.press("新建内联模块")?;
+    app.wait_for("label:添加模块")?;
+    app.type_text("label:模块名称", "AdBlock")?;
+    app.type_text(
+        "label:模块内容（Surge / Loon / QX / Stash）",
+        "[URL Rewrite]\n^https://ads.example.com/ _ reject",
+    )?;
+    app.press("label:添加模块")?;
+    app.wait_for("AdBlock")?;
+
+    // Toggle options: HTTP/2 (immediate), untrusted decrypt (with confirmation)
+    app.scroll("启用 MITM", px(500.))?;
+    app.press("label:HTTP/2")?;
+    app.press("label:本机未信任时也解密")?;
+    app.wait_for("label:允许未信任解密")?;
+    app.press("label:允许未信任解密")?;
+
+    // Navigate back to More and verify live preview reflects updated state
+    app.press("label:返回更多")?;
+    app.wait_for("1 模块")?;
+    app.wait_for("2 主机名")?;
+    app.wait_for("H2")?;
+    app.wait_for("未信任也解密")?;
     Ok(())
 }
 

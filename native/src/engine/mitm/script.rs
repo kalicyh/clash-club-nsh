@@ -183,6 +183,7 @@ mod tests {
             crate::engine::loopback::start(temp.path(), json!({"rules":["MATCH,REJECT"]})).await?;
         let mut session = Session {
             running: Some((core.api.clone(), core.files.clone())),
+            work_dir: core.files.dir.clone(),
             proxy_port: None,
             assets: storage::assets()?,
             current: "one".into(),

@@ -233,6 +233,7 @@ pub(super) struct Service {
     geo: Option<GeoJob>,
     tool: Option<super::tools::Job>,
     http_test: Option<super::mitm::capture::Recorder>,
+    mitm_ca: super::mitm::CaStatus,
     app_update: Updater,
     pub(super) updating: HashSet<String>,
     retry_at: HashMap<String, i64>,
@@ -389,6 +390,7 @@ impl Service {
             geo: None,
             tool: None,
             http_test: None,
+            mitm_ca: super::mitm::CaStatus::default(),
             updating: HashSet::new(),
             retry_at: HashMap::new(),
             download_tx,
@@ -593,8 +595,12 @@ impl Service {
                                     )))
                                     .await;
                                 }
+                                let refresh_mitm_ca = output.refresh_mitm_ca;
                                 if job.origin==self.page || matches!(event, Event::Notice(_) | Event::NodePluginResult(_)) {
                                     self.emit(event).await;
+                                }
+                                if refresh_mitm_ca {
+                                    self.refresh_mitm_ca(false).await;
                                 }
                                 Ok(())
                             }
@@ -1122,12 +1128,60 @@ impl Service {
         }
     }
 
-    async fn prepare_core(&self, catalog: &Catalog, cfg: &Value) -> Result<(CoreFiles, String)> {
-        let files = CoreFiles::locate(&self.ws, &self.assets, catalog)?;
+    async fn prepare_core(
+        &mut self,
+        catalog: &Catalog,
+        cfg: &mut Value,
+    ) -> Result<(CoreFiles, String)> {
+        let mut files = CoreFiles::locate(&self.ws, &self.assets, catalog)?;
+        if cfg["mitm"]["enable"] == true {
+            let mut gated = cfg.clone();
+            let control = catalog.control.clone();
+            let work_dir = files.dir.clone();
+            let (updated, gate) = tokio::task::spawn_blocking(move || {
+                let gate = super::mitm::apply_runtime_gate(&mut gated, &control, &work_dir);
+                (gated, gate)
+            })
+            .await
+            .context("检查 MITM CA 状态失败")?;
+            *cfg = updated;
+            files.mitm_trusted_ca = gate.trusted_ca;
+            if self.mitm_ca != gate.ca_status {
+                self.mitm_ca = gate.ca_status.clone();
+                self.emit(Event::MitmCa(gate.ca_status)).await;
+            }
+        }
         #[cfg(target_os = "macos")]
         files.check_authorization(cfg)?;
         let text = files.check_with(cfg, self.process.as_ref()).await?;
         Ok((files, text))
+    }
+
+    async fn refresh_mitm_ca(&mut self, notify: bool) {
+        let Ok(work_dir) = CoreFiles::work_dir(&self.ws, &self.catalog, self.catalog.current())
+        else {
+            return;
+        };
+        let Ok(status) =
+            tokio::task::spawn_blocking(move || super::mitm::inspect_ca_on_disk(&work_dir)).await
+        else {
+            return;
+        };
+        self.mitm_ca = status.clone();
+        self.emit(Event::MitmCa(status.clone())).await;
+        if notify {
+            if let Some(problem) = status.problem {
+                self.emit(Event::Failure(problem)).await;
+            } else if !status.exists {
+                self.emit(Event::Notice("当前工作目录尚未创建本机 CA".into()))
+                    .await;
+            } else if status.trusted {
+                self.emit(Event::Notice("本机系统已信任该 CA".into())).await;
+            } else {
+                self.emit(Event::Notice("本机系统尚未信任该 CA".into()))
+                    .await;
+            }
+        }
     }
 
     fn preview_config(&mut self, cfg: &Value) {
@@ -1259,7 +1313,7 @@ impl Service {
         } else {
             self.probe_pool.inject_into_runtime(&mut cfg);
         }
-        let (files, text) = self.prepare_core(&self.catalog, &cfg).await?;
+        let (files, text) = self.prepare_core(&self.catalog.clone(), &mut cfg).await?;
         files.write_config(&text)?;
         drop(text);
         self.record_from = now();
@@ -1602,7 +1656,7 @@ impl Service {
         if !show_routes {
             self.probes.cancel();
         }
-        if page != Some(Page::Core) {
+        if page != Some(Page::Mitm) {
             self.end_http_test().await;
         }
         if page != Some(Page::Profiles)
@@ -1618,6 +1672,9 @@ impl Service {
         }
         if page == Some(Page::Portrait) {
             self.emit(self.portrait_event()).await;
+        }
+        if matches!(page, Some(Page::Mitm | Page::Custom(_))) {
+            self.refresh_mitm_ca(false).await;
         }
         if page == Some(Page::Core) {
             if let Some(p) = self.process.as_mut() {
@@ -2086,7 +2143,7 @@ impl Service {
         } else {
             self.probe_pool.inject_into_runtime(&mut cfg);
         }
-        let (files, text) = self.prepare_core(&self.catalog, &cfg).await?;
+        let (files, text) = self.prepare_core(&self.catalog.clone(), &mut cfg).await?;
         let previous_yaml = std::fs::read(files.config()).ok();
         let mixed = if self.proxy.is_some() {
             MixedPort::Required
@@ -2312,11 +2369,14 @@ impl Service {
                     .plugins
                     .find_node_plugin(&plugin_id)
                     .context("找不到该节点插件")?;
+                let work_dir = CoreFiles::work_dir(&self.ws, &self.catalog, self.catalog.current())
+                    .unwrap_or_else(|_| self.ws.root.join("work"));
                 let session = super::tools::Session {
                     running: self
                         .process
                         .as_ref()
                         .map(|p| (p.api.clone(), p.files.clone())),
+                    work_dir,
                     proxy_port: self.active_mixed_port(),
                     assets: self.assets.clone(),
                     current: self.catalog.current().to_owned(),
@@ -2762,6 +2822,7 @@ impl Service {
             let patch = if !(activate && was_standby)
                 && draft.changes.len() == 1
                 && draft.changes.contains_key(CONTROL_FILE)
+                && draft.catalog.control["mitm"] == self.catalog.control["mitm"]
             {
                 self.process.as_ref().unwrap().patch_for(&cfg)
             } else {
@@ -2778,7 +2839,7 @@ impl Service {
                 files.check_authorization(&cfg)?;
                 (files, yaml(&cfg)?)
             } else {
-                self.prepare_core(&draft.catalog, &cfg).await?
+                self.prepare_core(&draft.catalog, &mut cfg).await?
             };
             let prev = &self.process.as_ref().unwrap().files;
             let restart = prev.dir != files.dir;
@@ -2975,7 +3036,14 @@ impl Service {
         let mut reload = true;
         match change {
             Change::Set(patch) => {
+                let mitm_only = patch
+                    .as_object()
+                    .is_some_and(|o| o.len() == 1 && o.contains_key("mitm"));
+                let was_mitm = crate::config::mitm::enabled(&d.catalog.control);
                 merge_settings(&mut d.catalog.control, patch)?;
+                if mitm_only {
+                    reload = was_mitm || crate::config::mitm::enabled(&d.catalog.control);
+                }
             }
             Change::Tailscale(revision, field, value) => {
                 ensure!(
@@ -2984,6 +3052,99 @@ impl Service {
                 );
                 field.save(&mut d.catalog, &value)?;
                 reload = d.catalog.control["mesh"]["tailscale"]["enable"] == true;
+            }
+            Change::MitmField(revision, field, value) => {
+                ensure!(
+                    self.revision == revision,
+                    "配置已更改，请重新打开 MITM 设置项"
+                );
+                field.save(&mut d.catalog, &value)?;
+                reload = crate::config::mitm::enabled(&d.catalog.control);
+            }
+            Change::MitmModule {
+                revision,
+                index,
+                draft,
+            } => {
+                ensure!(
+                    self.revision == revision,
+                    "配置已更改，请重新打开 MITM 模块编辑"
+                );
+                crate::config::mitm::save_module(&mut d.catalog, index, draft)?;
+                reload = crate::config::mitm::enabled(&d.catalog.control);
+            }
+            Change::MitmToggleModule {
+                revision,
+                index,
+                enabled,
+            } => {
+                ensure!(
+                    self.revision == revision,
+                    "配置已更改，请重试切换 MITM 模块"
+                );
+                crate::config::mitm::toggle_module(&mut d.catalog, index, enabled)?;
+                reload = crate::config::mitm::enabled(&d.catalog.control);
+            }
+            Change::MitmRemoveModule { revision, index } => {
+                ensure!(
+                    self.revision == revision,
+                    "配置已更改，请重试移除 MITM 模块"
+                );
+                crate::config::mitm::remove_module(&mut d.catalog, index)?;
+                reload = crate::config::mitm::enabled(&d.catalog.control);
+            }
+            Change::MitmImportModule(path) => {
+                ensure!(path.is_file(), "请选择普通模块文件");
+                let bytes = storage::read_limited(&path, 2 * 1024 * 1024)?;
+                let text = std::str::from_utf8(&bytes)
+                    .context("请选择 UTF-8 编码的模块文本")?
+                    .trim_start_matches('\u{feff}')
+                    .to_owned();
+                ensure!(!text.trim().is_empty(), "所选模块文件为空");
+                let stem = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("module");
+                let ext = path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("sgmodule");
+                let inferred = crate::config::mitm::infer_module_name(&text, stem);
+                let name = crate::config::mitm::unique_module_name(
+                    crate::config::mitm::modules(&d.catalog.control),
+                    &inferred,
+                );
+                let work_dir = CoreFiles::work_dir(&self.ws, &d.catalog, d.catalog.current())?;
+                let modules_dir = storage::child(&work_dir, "mitm/modules")?;
+                storage::private_dir(&modules_dir)?;
+                let base_filename = crate::config::mitm::safe_module_filename(stem, ext);
+                let (base_stem, base_ext) = base_filename
+                    .rsplit_once('.')
+                    .unwrap_or((&base_filename, "sgmodule"));
+                let mut filename = base_filename.clone();
+                let mut dest = storage::child(&modules_dir, &filename)?;
+                let mut suffix = 2u32;
+                while dest.try_exists()? {
+                    filename = format!("{base_stem}-{suffix}.{base_ext}");
+                    dest = storage::child(&modules_dir, &filename)?;
+                    suffix += 1;
+                }
+                storage::atomic_write(&dest, text.as_bytes())?;
+                let draft = crate::config::mitm::ModuleDraft {
+                    name,
+                    enabled: true,
+                    source: crate::config::mitm::ModuleSource::Path(format!(
+                        "{}/{filename}",
+                        crate::config::mitm::MODULES_SUBDIR
+                    )),
+                    arguments: String::new(),
+                    user_agent: String::new(),
+                };
+                if let Err(err) = crate::config::mitm::save_module(&mut d.catalog, None, draft) {
+                    let _ = std::fs::remove_file(&dest);
+                    return Err(err);
+                }
+                reload = crate::config::mitm::enabled(&d.catalog.control);
             }
             Change::Settings(patch) => {
                 reload = [
@@ -3327,11 +3488,17 @@ impl Service {
                 }
             },
             Maintain(action) => self.maintain(action).await?,
+            RefreshMitmCa => {
+                self.refresh_mitm_ca(true).await;
+                if self.process.is_some() && crate::config::mitm::enabled(&self.catalog.control) {
+                    let _ = self.apply(self.catalog.draft(), true).await;
+                }
+            }
             LocalHttp(command) => {
                 use super::mitm::capture::{Command, Recorder};
                 match command {
                     Command::Start(port) => {
-                        ensure!(self.page == Some(Page::Core), "请在内核设置中开始测试");
+                        ensure!(self.page == Some(Page::Mitm), "请在 MITM 设置中开始测试");
                         ensure!(self.http_test.is_none(), "已存在测试会话，请先结束");
                         self.http_test = Some(Recorder::start(self.assets.clone(), port)?);
                     }
@@ -3353,17 +3520,20 @@ impl Service {
                 use super::mitm::Request::{ReviewScript, RunScript};
                 let local_scripts = match &request {
                     super::tools::Tool::Mitm(ReviewScript(_) | RunScript(_)) => {
-                        ensure!(self.page == Some(Page::Core), "请在内核设置中检查脚本");
+                        ensure!(self.page == Some(Page::Mitm), "请在 MITM 设置中检查脚本");
                         self.catalog.control["mitm"]["script"].clone()
                     }
                     _ => Value::Null,
                 };
+                let work_dir = CoreFiles::work_dir(&self.ws, &self.catalog, self.catalog.current())
+                    .unwrap_or_else(|_| self.ws.root.join("work"));
                 let session = super::tools::Session {
                     local_scripts,
                     running: self
                         .process
                         .as_ref()
                         .map(|p| (p.api.clone(), p.files.clone())),
+                    work_dir,
                     proxy_port: self.active_mixed_port(),
                     assets: self.assets.clone(),
                     current: self.catalog.current().to_owned(),
@@ -4928,7 +5098,7 @@ mod tests {
         s.catalog.app["autoStartCore"] = json!(false);
         let exercise = async move {
             for page in [Some(Page::Proxies), None] {
-                client.send(Action::View(Some(Page::Core)))?;
+                client.send(Action::View(Some(Page::Mitm)))?;
                 client.send(Action::LocalHttp(Command::Start(target)))?;
                 let port = loop {
                     match events.recv().await.unwrap() {

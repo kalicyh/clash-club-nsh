@@ -32,6 +32,7 @@ pub enum Tool {
 
 pub(super) struct Session {
     pub running: Option<(Api, CoreFiles)>,
+    pub work_dir: PathBuf,
     pub proxy_port: Option<u16>,
     pub assets: PathBuf,
     pub current: String,
@@ -51,6 +52,7 @@ pub(super) struct Output {
     pub event: Event,
     pub node_probe: Option<(String, NodeProbeResult)>,
     pub mesh_exit_node: Option<String>,
+    pub refresh_mitm_ca: bool,
 }
 
 impl Output {
@@ -59,6 +61,7 @@ impl Output {
             event,
             node_probe: None,
             mesh_exit_node: None,
+            refresh_mitm_ca: false,
         }
     }
 }
@@ -79,9 +82,23 @@ impl Tool {
                         event: outcome.event,
                         node_probe: None,
                         mesh_exit_node: outcome.exit_node,
+                        refresh_mitm_ca: false,
                     })
             }
-            Self::Mitm(request) => request.run(&session).await.map(Output::event),
+            Self::Mitm(request) => {
+                let refresh_mitm_ca = matches!(
+                    request,
+                    super::mitm::Request::Certificate(
+                        super::mitm::Certificate::Create | super::mitm::Certificate::Info
+                    )
+                );
+                request.run(&session).await.map(|event| Output {
+                    event,
+                    node_probe: None,
+                    mesh_exit_node: None,
+                    refresh_mitm_ca,
+                })
+            }
             Self::Rules(request) => request.run(&session).await.map(Output::event),
             Self::Provider { profile, request } => {
                 anyhow::ensure!(profile == session.current, "订阅已切换，请重新选择集合");
@@ -110,6 +127,7 @@ impl Tool {
                     event: Event::NodePluginResult(Arc::new(result)),
                     node_probe: probe_result.map(|res| (session.current, res)),
                     mesh_exit_node: None,
+                    refresh_mitm_ca: false,
                 })
             }
         }

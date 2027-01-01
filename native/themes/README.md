@@ -222,7 +222,7 @@ defineTheme({
 
 省略 `settingsPage` 时沿用原生设置页，默认包含「Tailscale 组网」。导入主题时，宿主把默认项目 ID 列表传入此函数，按返回顺序展示项目。函数只接收 ID，不能读取设置值。安装时保存返回的列表。若要跟随新版客户端的默认项目变化，可重新导入主题。
 
-默认顺序为 `appearance`（外观）、`themes`（主题商店）、`launchAtLogin`、`autoStartCore`、`traySpeed`、`trafficLogger`、`autoCloseConnection`（含从属开关）、`tailscale`、`userAgents`、`updates`、`mcp`、`backup`、`about`。相邻的通用选项自动分组。还可以加入其他内置页（如 `dns`、`tun`）或已声明的自定义页（如 `custom:more`）。列表至少保留一项，不能重复或链接到 `settings` 自身。
+默认顺序为 `appearance`（外观）、`themes`（主题商店）、`launchAtLogin`、`autoStartCore`、`traySpeed`、`trafficLogger`、`autoCloseConnection`（含从属开关）、`mitm`、`tailscale`、`plugins`、`userAgents`、`updates`、`mcp`、`backup`、`about`。相邻的通用选项自动分组。还可以加入其他内置页（如 `dns`、`tun`）或已声明的自定义页（如 `custom:more`）。列表至少保留一项，不能重复或链接到 `settings` 自身。
 
 例如，在 `defineTheme({...})` 中加入 `settingsPage(items) { return ['dns', ...items.filter((id) => id !== 'tailscale')] }`，即可置顶 DNS 并移除默认组网入口。再在「更多」的 `render` 中加入 `ui.card({ to: 'tailscale' }, ui.preview('tailscale'))`。卡片显示开关、设备类型和前置代理，点击进入原生设置页。完整示例见[日落橘猫](sunset.theme.js)。
 

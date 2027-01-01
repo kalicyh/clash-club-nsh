@@ -59,6 +59,17 @@ pub(super) fn overlay(s: State, value: Panel) -> View {
         Panel::Rename(..) => ("重命名".into(), 470., 256.),
         Panel::MeshField(_, field) => (field.title().into(), 510., 296.),
         Panel::MeshProxy(..) => ("前置代理".into(), 560., 590.),
+        Panel::MitmField(_, field) => (field.title().into(), 580., 392.),
+        Panel::MitmModule(_, index) => (
+            if index.is_some() {
+                "编辑 MITM 模块"
+            } else {
+                "新建 MITM 模块"
+            }
+            .into(),
+            640.,
+            580.,
+        ),
         Panel::WebDav => ("WebDAV 设置".into(), 620., 560.),
         Panel::McpConnection => ("MCP 连接设置".into(), 500., 356.),
         Panel::AppUpdate => ("软件更新".into(), 600., 520.),
@@ -355,6 +366,8 @@ fn panel(s: State, panel: Panel, preferred_height: Signal<f32>) -> View {
         Panel::UserAgent(id) => user_agents::editor(s, id),
         Panel::MeshField(revision, field) => mesh::editor(s, revision, field),
         Panel::MeshProxy(revision, targets) => mesh::picker(s, revision, targets),
+        Panel::MitmField(revision, field) => mitm::field_editor(s, revision, field),
+        Panel::MitmModule(revision, index) => mitm::module_editor(s, revision, index),
         Panel::RuleOverrides(book, global) => rule_edits::panel(s, book, global),
         Panel::Edit(editor) => {
             let title = match &editor.document {

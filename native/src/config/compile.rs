@@ -1468,6 +1468,7 @@ impl Draft {
         merge_control(&mut profile, control, &c.app, use_smart, guard)?;
         if include_device_sections {
             super::mesh::resolve(&mut profile, id, &smart_renames)?;
+            super::mitm::resolve(&mut profile)?;
         }
         Ok((profile, guard && c.app["controlDns"] == true))
     }

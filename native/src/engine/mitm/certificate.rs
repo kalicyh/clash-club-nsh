@@ -13,7 +13,7 @@ pub enum Certificate {
 
 // Do not forward the PEM returned over IPC to the UI. Accept exactly one
 // public certificate and check it against both the IPC and on-disk identity.
-fn fingerprint(pem: &str) -> Result<String> {
+pub(super) fn parse_public_cert_der(pem: &str) -> Result<Vec<u8>> {
     ensure!(pem.len() <= 64 * 1024, "证书过大");
     let body = pem
         .trim()
@@ -24,6 +24,11 @@ fn fingerprint(pem: &str) -> Result<String> {
         .decode(body.split_ascii_whitespace().collect::<String>())
         .context("证书编码无效")?;
     ensure!(bytes.first() == Some(&0x30), "证书内容无效");
+    Ok(bytes)
+}
+
+fn fingerprint(pem: &str) -> Result<String> {
+    let bytes = parse_public_cert_der(pem)?;
     Ok(digest(&SHA256, &bytes)
         .as_ref()
         .iter()
@@ -78,6 +83,24 @@ async fn current(rpc: &Rpc) -> Result<Value> {
 
 impl Certificate {
     pub(super) async fn run(self, session: &Session) -> Result<Event> {
+        if let Self::Export(ref path) = self
+            && session.running.is_none()
+        {
+            let cert = storage::child(&session.work_dir, "mitm/ca.crt")?;
+            let key = storage::child(&session.work_dir, "mitm/ca.key")?;
+            ensure!(
+                cert.is_file() && !cert.is_symlink() && key.is_file() && !key.is_symlink(),
+                "当前工作目录尚未创建本机 CA"
+            );
+            let disk = storage::read_limited(&cert, 64 * 1024)?;
+            let pem = std::str::from_utf8(&disk).context("证书编码错误")?;
+            let pin = fingerprint(pem)?;
+            storage::export_new(path, pem.as_bytes())?;
+            return Ok(Event::Detail(
+                "已导出公开 CA".into(),
+                format!("SHA-256\n{pin}\n\n仅导出公开证书，私钥留在内核工作目录，未更改系统信任。"),
+            ));
+        }
         let (api, files) = session.live()?;
         let rpc = api.ipc()?;
         let cert = storage::child(&files.dir, "mitm/ca.crt")?;
@@ -170,6 +193,7 @@ mod tests {
             crate::engine::loopback::start(temp.path(), json!({"rules":["MATCH,REJECT"]})).await?;
         let session = Session {
             running: Some((core.api.clone(), core.files.clone())),
+            work_dir: core.files.dir.clone(),
             proxy_port: None,
             assets: storage::assets()?,
             current: String::new(),

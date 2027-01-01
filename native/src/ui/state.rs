@@ -100,6 +100,8 @@ pub(super) enum Panel {
     UserAgent(Option<String>),
     MeshField(u64, crate::config::mesh::Field),
     MeshProxy(u64, Arc<[crate::config::mesh::Target]>),
+    MitmField(u64, crate::config::mitm::Field),
+    MitmModule(u64, Option<usize>),
 }
 
 pub(crate) type CustomServiceTestOutcome = Result<crate::engine::probe::Report, String>;
@@ -145,6 +147,7 @@ pub(crate) struct State {
     pub mesl_challenge: Signal<Option<crate::engine::plugins::mesl::MeslChallenge>>,
     pub node_menu: Signal<Option<(String, Point<Points>)>>,
     pub mesh: Signal<crate::engine::mesh::Status>,
+    pub mitm_ca: Signal<crate::engine::mitm::CaStatus>,
     pub modules: Signal<Option<Arc<crate::engine::mitm::Modules>>>,
     pub http_test: Signal<Option<Arc<crate::engine::mitm::capture::Report>>>,
     pub preflight: Signal<String>,
@@ -238,6 +241,7 @@ impl State {
             mesl_challenge: signal(None),
             node_menu: signal(None),
             mesh: signal(Default::default()),
+            mitm_ca: signal(Default::default()),
             modules: signal(None),
             http_test: signal(None),
             preflight: signal(String::new()),
@@ -919,20 +923,23 @@ impl State {
                 }
             }
             Event::LocalHttp(report) => {
-                if report.is_none() || self.viewing(Page::Core) {
+                if report.is_none() || self.viewing(Page::Mitm) {
                     self.http_test.set(report);
                 }
             }
             Event::ReviewScript(review) => {
-                if self.viewing(Page::Core)
+                if self.viewing(Page::Mitm)
                     && self.running()
                     && self.panel.with_untracked(Option::is_none)
                 {
                     mitm::confirm_script(self, review);
                 }
             }
+            Event::MitmCa(status) => {
+                self.mitm_ca.set(status);
+            }
             Event::MitmModules(modules) => {
-                if self.viewing(Page::Core) && self.running() {
+                if self.viewing(Page::Mitm) && self.running() {
                     self.modules.set(Some(modules));
                 }
             }

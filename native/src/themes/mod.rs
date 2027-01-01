@@ -268,13 +268,19 @@ impl Plugin {
             ("example.sunset", "1.3.0") => {
                 &["cc443e1b4ccfbc4f0864eba99d83c0ffdd21cb531fffb12048b5b742b288e9ec"]
             }
-            ("example.sunset", "1.5.1") => {
-                &["0e6801bced14e443c08f808b620fd7fd410097dd43dcd4b8b8b23100ec52437b"]
-            }
+            ("example.sunset", "1.6.0") => &[
+                "5c74113538c61097f7797bf7ead801b402b75fc84619b6c0237a2ca7444f92f9",
+                "2218f9ae41dc0acd7e30f9ca70089c4e3b61c40f72f446f117897fd985b3eb05",
+            ],
+            ("example.sunset", "1.5.1") => &[
+                "0e6801bced14e443c08f808b620fd7fd410097dd43dcd4b8b8b23100ec52437b",
+                "fb13b0de3a5c62571ec4d6cf1245899af64d7035df21d95b78da784afd58e654",
+            ],
             ("example.sunset", "1.5.0") => &[
                 "0927e5afd3f0f9c37e82a737e07bb2ec42c439e4a2e3b14ab065918fdc6fcb0c",
                 "72edc3e750aa9568f5df71d7e532d645413708f9a854e59fc3fbcbdd11c27de1",
                 "9215bba0cb29c6158fc5a5d34f5a708c9cb667d2d529ad3a4cf00504ef112045",
+                "28086856b6322c69a6949a45e735347caa6f98504881abb368b70284811c4c16",
             ],
             ("example.sunset", "1.4.1") => &[
                 "4427e50afc2b098f3816dac2b9f8f42d6a860df9d1175ec436b2ffd5e10a19e9",
