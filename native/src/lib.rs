@@ -1,14 +1,12 @@
-pub mod config;
-pub mod engine;
-mod login;
 #[cfg(target_os = "windows")]
-pub use engine::uwp::maybe_run_helper as maybe_run_windows_helper;
+pub use club_core::engine::uwp::maybe_run_helper as maybe_run_windows_helper;
 #[cfg(target_os = "macos")]
-pub use login::observe_login;
+pub use club_core::login::observe_login;
 #[cfg(target_os = "windows")]
-pub use login::single_instance_for_args;
-pub mod storage;
-pub mod themes;
+pub use club_core::login::single_instance_for_args;
+pub use club_core::{config, engine, login, storage, themes};
+pub mod ipc;
+mod theme_nsh;
 mod ui;
 
 const APP_NAME: &str = env!("CLASH_CLUB_APP_NAME");
@@ -42,43 +40,71 @@ pub fn App() -> impl IntoElement {
         }
     });
     on_app_quit(move || {
-        let client = state.client.get();
+        let link = state.service_link();
         async move {
-            if let Some(client) = client {
-                client.shutdown().await;
+            if let Some(link) = link {
+                link.detach_or_shutdown().await;
             }
         }
     });
     on_quit_request(move || state.quit());
-    // Keep OS shutdown/logoff pending until the service has restored system networking.
+    // In standalone/in-process mode, keep OS shutdown/logoff pending until the
+    // service restores networking. In split-process mode, `club-daemon` owns
+    // system shutdown handling.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    nsh_core::element::desktop::set_quit_request_options(
-        nsh_core::desktop::QuitRequestOptions::default().system(true),
-    );
+    if !state.is_remote() {
+        nsh_core::element::desktop::set_quit_request_options(
+            nsh_core::desktop::QuitRequestOptions::default().system(true),
+        );
+    }
     on_reopen(move || state.show());
-    ui::tray(state);
+    if !state.is_remote() {
+        ui::tray(state);
+    }
     bind_view(state);
     window(state)
 }
 
 fn bind_view(state: ui::State) {
+    let was_open = stored(true);
+    effect(move || {
+        let open = state.open.get();
+        let prev = was_open.with(|v| {
+            let old = *v;
+            *v = open;
+            old
+        });
+        if open != prev
+            && let Some(link) = state.service_link()
+        {
+            if open {
+                link.notify_window_visible();
+            } else {
+                link.notify_window_closed();
+            }
+        }
+    });
     effect(move || {
         let visible = state.visible();
         if !visible {
-            // A frozen table is a user snapshot we cannot fetch again.
-            if !state.open.get_untracked() || !state.paused.get_untracked() {
+            let closed_or_minimized = !state.open.get_untracked() || state.hidden.get_untracked();
+            // A frozen table is a user snapshot we cannot fetch again. Avoid
+            // discarding page data during transient macOS occlusion so Cmd-Tab
+            // restores cleanly without flicker.
+            if closed_or_minimized && (!state.open.get_untracked() || !state.paused.get_untracked())
+            {
                 state.discard_page_data();
             }
-            // NSH's background trim can run before the view and its last
-            // service batch are dropped. Return newly idle pages once, after
-            // teardown. Reopening the window cancels the pending trim.
-            let trim = nsh_core::element::set_timeout(std::time::Duration::from_secs(1), || {
-                nsh_core::image::budget().clear();
-            });
-            cleanup(move || trim.cancel());
+            if closed_or_minimized {
+                let trim =
+                    nsh_core::element::set_timeout(std::time::Duration::from_secs(1), || {
+                        nsh_core::image::budget().clear();
+                    });
+                cleanup(move || trim.cancel());
+            }
         }
         let page = visible.then(|| state.page.get());
-        if state.client.with(|c| c.is_some()) {
+        if state.has_service() {
             state.send(state.view_subscription(page))
         }
     });
@@ -133,6 +159,6 @@ fn window(state: ui::State) -> impl IntoElement {
                     state.focus.set(false)
                 }
             });
-            ui::shell(state)
+            ui::occlusion::bind(ui::shell(state), state)
         })
 }

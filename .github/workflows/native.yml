@@ -107,7 +107,7 @@ jobs:
         run: cargo +stable test --locked --manifest-path native/Cargo.toml --test aggregate -- --ignored --exact packaged_concord_accepts_generated_providers
       - name: Check Linux login system proxy resume with Concord
         if: *build_native
-        run: cargo +stable test --locked --manifest-path native/Cargo.toml --lib engine::service::tests::loopback_login_resumes_matching_system_proxy -- --ignored --exact
+        run: cargo +stable test --locked --manifest-path native/Cargo.toml -p club-core --lib engine::service::tests::loopback_login_resumes_matching_system_proxy -- --ignored --exact
 
   package:
     name: Windows x64 installer
@@ -174,6 +174,7 @@ jobs:
           entries=$(tar -tzf "${archive}")
           for required in \
             'Clash Club/clash-club' \
+            'Clash Club/clash-club-ui' \
             'Clash Club/icon-linux.png' \
             'Clash Club/resources/sidecar/concord'
           do
@@ -224,6 +225,7 @@ jobs:
                 ".INSTALL" \
                 "usr/bin/clash-club" \
                 "usr/lib/clash-club/clash-club" \
+                "usr/lib/clash-club/clash-club-ui" \
                 "usr/lib/clash-club/resources/sidecar/concord" \
                 "usr/share/applications/org.clash.club.desktop" \
                 "usr/share/icons/hicolor/512x512/apps/org.clash.club.png"

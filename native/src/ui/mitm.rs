@@ -599,8 +599,15 @@ pub(super) fn page(s: State) -> View {
     )
 }
 
-impl Field {
-    pub(super) fn title(self) -> &'static str {
+pub(super) trait MitmFieldUi {
+    fn title(self) -> &'static str;
+    fn hint(self) -> &'static str;
+    fn note(self) -> &'static str;
+    fn save_label(self) -> &'static str;
+}
+
+impl MitmFieldUi for Field {
+    fn title(self) -> &'static str {
         match self {
             Self::Hostname => "解密主机名",
             Self::HostnameDisabled => "排除主机名",

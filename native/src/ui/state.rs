@@ -110,10 +110,12 @@ pub(crate) type CustomServiceTestState = (u64, Option<CustomServiceTestOutcome>)
 #[derive(Clone, Copy)]
 pub(crate) struct State {
     pub client: Stored<Option<Client>>,
+    pub remote: Stored<Option<crate::ipc::IpcClient>>,
     pub page: Signal<Page>,
     card_path: Stored<Vec<Page>>,
     pub open: Signal<bool>,
     pub hidden: Signal<bool>,
+    pub occluded: Signal<bool>,
     pub focus: Signal<bool>,
     pub pinned: Signal<bool>,
     pub counts: Signal<(Option<usize>, Option<usize>)>,
@@ -199,10 +201,12 @@ impl State {
     pub fn new() -> Self {
         Self {
             client: stored(None),
+            remote: stored(None),
             page: signal(Page::Overview),
             card_path: stored(Vec::new()),
             open: signal(true),
             hidden: signal(false),
+            occluded: signal(false),
             focus: signal(false),
             pinned: signal(false),
             counts: signal((None, None)),
@@ -281,9 +285,113 @@ impl State {
             tray_speed: signal(false),
         }
     }
-    pub(crate) fn connect_service(self) -> Option<impl FnOnce() + 'static> {
-        if self.client.with(|c| c.is_some()) {
+    pub fn is_remote(self) -> bool {
+        self.remote.with(|r| r.is_some())
+    }
+
+    pub fn has_service(self) -> bool {
+        self.remote.with(|r| r.is_some()) || self.client.with(|c| c.is_some())
+    }
+
+    pub fn service_link(self) -> Option<crate::ipc::ServiceLink> {
+        if let Some(remote) = self.remote.get() {
+            return Some(crate::ipc::ServiceLink::Remote(remote));
+        }
+        self.client.get().map(crate::ipc::ServiceLink::InProcess)
+    }
+
+    fn apply_bootstrap(self, snap: club_protocol::BootstrapSnapshot) {
+        if let Some(themes) = snap.themes {
+            self.receive(Event::Themes(themes));
+        }
+        if let Some(plugins) = snap.plugins {
+            self.receive(Event::Plugins(plugins));
+        }
+        if !snap.profile_icons.is_empty() {
+            self.receive(Event::ProfileIcons(snap.profile_icons));
+        }
+        if !snap.custom_services.is_empty() {
+            self.receive(Event::CustomServices(snap.custom_services));
+        }
+        if let Some(groups) = snap.filter_groups {
+            self.receive(Event::FilterGroups(groups));
+        }
+        if let Some(portrait) = snap.portrait {
+            self.receive(Event::Portrait(portrait));
+        }
+        self.mitm_ca.set(snap.mitm_ca);
+        if !snap.logs.is_empty() {
+            self.receive(Event::LogHistory(snap.logs));
+        }
+        if !snap.history.is_empty() {
+            self.history.update(|v| {
+                v.clear();
+                for down in snap.history.into_iter().rev().take(60).rev() {
+                    v.push_back(Speed { up: 0, down });
+                }
+            });
+        }
+        self.speed.set(snap.speed);
+        self.summary.set(snap.summary);
+        self.diagnostics.set(snap.diagnostics);
+        self.preflight.set(snap.preflight);
+        if let Some(status) = snap.status {
+            self.receive(Event::Ready(status));
+        }
+        if let Some((routes, selection)) = snap.routes {
+            self.receive(Event::Routes(routes, selection));
+        }
+        if snap.app_update != UpdateState::Idle {
+            self.receive(Event::AppUpdate(snap.app_update));
+        }
+        self.approval.set(snap.approval);
+        self.busy.set(snap.busy);
+        if let Some(page) = snap.initial_page {
+            self.goto(page);
+        }
+    }
+
+    pub(crate) fn connect_service(self) -> Option<Box<dyn FnOnce()>> {
+        if self.has_service() {
             return None;
+        }
+        if let Some(cfg) = crate::ipc::config() {
+            let page = self.visible().then(|| self.page.get_untracked());
+            return match crate::ipc::IpcClient::connect(cfg, page) {
+                Ok((ipc, snapshot, mut incoming)) => {
+                    self.offline.set(false);
+                    self.notice.set(None);
+                    self.remote.replace(Some(ipc));
+                    self.apply_bootstrap(snapshot);
+                    let visible_page = self.visible().then(|| self.page.get_untracked());
+                    self.send(self.view_subscription(visible_page));
+                    let handle = spawn(async move {
+                        while let Some(msg) = incoming.recv().await {
+                            match msg {
+                                crate::ipc::IpcIncoming::Event(event) => self.receive(*event),
+                                crate::ipc::IpcIncoming::FocusWindow(page) => {
+                                    if let Some(page) = page {
+                                        self.goto(page);
+                                    }
+                                    self.show();
+                                }
+                                crate::ipc::IpcIncoming::ShutdownNow
+                                | crate::ipc::IpcIncoming::Disconnected => {
+                                    self.quitting.set(true);
+                                    quit();
+                                    break;
+                                }
+                            }
+                        }
+                    });
+                    Some(Box::new(move || handle.cancel()))
+                }
+                Err(err) => {
+                    self.offline.set(true);
+                    self.error(format!("无法连接后台守护进程：{err:#}"));
+                    None
+                }
+            };
         }
         let service = crate::storage::data_dir()
             .and_then(|root| Client::start(root, crate::storage::assets()?));
@@ -304,7 +412,7 @@ impl State {
                         self.receive(event)
                     }
                 });
-                Some(move || handle.cancel())
+                Some(Box::new(move || handle.cancel()))
             }
             Err(err) => {
                 self.offline.set(true);
@@ -339,10 +447,15 @@ impl State {
         self.open.set(false);
         self.busy.set(true);
         self.notify(notice);
-        let client = self.client.get();
+        let link = self.service_link();
         spawn(async move {
-            if let Some(client) = client {
-                client.shutdown().await;
+            if let Some(link) = link {
+                let remote = link.is_remote();
+                link.quit_app().await;
+                if remote {
+                    quit();
+                    return;
+                }
             }
             if restart {
                 nsh_core::element::desktop::restart()
@@ -472,7 +585,7 @@ impl State {
         if self.quitting.get_untracked() {
             return;
         }
-        if let Some(c) = self.client.get() {
+        if let Some(c) = self.service_link() {
             let testing = match &action {
                 Action::Delay(serial, names) => Some((*serial, DelayProgress::new(names))),
                 _ => None,
@@ -658,7 +771,7 @@ impl State {
         self.panel.set(Some(Panel::WireGuard));
     }
     pub fn visible(self) -> bool {
-        self.open.get() && !self.hidden.get()
+        self.open.get() && !self.hidden.get() && !self.occluded.get()
     }
 
     pub(super) fn viewing(self, page: Page) -> bool {
@@ -870,6 +983,9 @@ impl State {
             Event::Insights(data) => self.insights.set(data),
             Event::Portrait(data) => self.portrait.set(data),
             Event::Speed(speed) => {
+                if self.occluded.get_untracked() {
+                    return;
+                }
                 self.speed.set(speed);
                 self.history.update(|v| {
                     if v.len() >= 60 {
@@ -1229,6 +1345,7 @@ impl State {
                 self.purity.reset();
                 self.custom_service_test.set(None);
                 self.client.replace(None);
+                self.remote.replace(None);
                 self.feedback.reset();
                 self.palette.set(false);
                 self.panel.set(None);

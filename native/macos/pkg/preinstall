@@ -12,11 +12,12 @@ done
 
 # A quit request is asynchronous. Also guard unattended installs and other login sessions.
 client="$app/Contents/MacOS/clash-club"
+ui="$app/Contents/Helpers/Clash Club UI.app/Contents/MacOS/clash-club-ui"
 core="$app/Contents/Resources/sidecar/concord"
 remaining=15
 while :; do
     processes=$(/bin/ps -axww -o comm=)
-    if printf '%s\n' "$processes" | LC_ALL=C /usr/bin/grep -Fxq -e "$client" -e "$core"; then
+    if printf '%s\n' "$processes" | LC_ALL=C /usr/bin/grep -Fxq -e "$client" -e "$ui" -e "$core"; then
         [ "$remaining" -gt 0 ] || {
             echo 'Clash Club 或内置 Concord 仍在运行。请从托盘退出 Clash Club 后重新安装。' >&2
             exit 1

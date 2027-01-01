@@ -486,15 +486,13 @@ pub(super) fn status_bar(s: State) -> View {
                     .child(sparkline(s))
                     .child(icon("M12 4v16M6 14l6 6 6-6", 15., good()))
                     .child(
-                        secondary(move || rate(s.speed.get().down))
-                            .text_color(ink())
-                            .min_w(px(68.)),
+                        live_text(move || rate(s.speed.get().down), || 12., "400", ink(), 18.)
+                            .w(px(74.)),
                     )
                     .child(icon("M12 20V4M6 10l6-6 6 6", 15., accent()))
                     .child(
-                        secondary(move || rate(s.speed.get().up))
-                            .text_color(ink())
-                            .min_w(px(68.)),
+                        live_text(move || rate(s.speed.get().up), || 12., "400", ink(), 18.)
+                            .w(px(74.)),
                     )
             },
         ))

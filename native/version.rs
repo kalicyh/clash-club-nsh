@@ -54,7 +54,8 @@ fn version(head: &str) -> String {
 }
 
 pub fn generate() {
-    println!("cargo:rerun-if-changed=nsh.json");
+    let manifest_path = Path::new(file!()).with_file_name("nsh.json");
+    println!("cargo:rerun-if-changed={}", manifest_path.display());
     println!("cargo:rerun-if-env-changed=GITHUB_REF");
     assert_eq!(
         git(&["rev-parse", "--is-shallow-repository"]),

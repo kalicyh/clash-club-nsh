@@ -1098,7 +1098,7 @@ pub(super) fn page(s: State) -> View {
                 let layout = Layout::new(s);
                 let rows = layout.rows;
                 effect(move || {
-                    if !live.get() || !s.viewing(Page::Proxies) || s.client.with(|c| c.is_none()) {
+                    if !live.get() || !s.viewing(Page::Proxies) || !s.has_service() {
                         return;
                     }
                     let model = s.groups.get();

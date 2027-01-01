@@ -41,6 +41,7 @@ fn running_state() -> State {
         mixed_ready: true,
         core_authorized: !cfg!(target_os = "macos"),
         dns_guarded: false,
+        login_item: false,
         root: ws.root.clone(),
         revision: 1,
     }));
@@ -5088,6 +5089,7 @@ fn first_subscription_supports_mesl_login_and_session_add() -> Result<(), String
             mixed_ready: false,
             core_authorized: true,
             dns_guarded: false,
+            login_item: false,
             root: ws.root.clone(),
             revision: 1,
         }));

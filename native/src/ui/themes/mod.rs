@@ -6,6 +6,7 @@ mod palette;
 mod plot;
 mod previews;
 mod routes;
+use crate::theme_nsh::*;
 mod services;
 mod thumbnail;
 use super::*;

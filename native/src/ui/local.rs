@@ -17,7 +17,11 @@ struct Browser {
     filter: Signal<String>,
 }
 
-impl Section {
+trait SectionUi {
+    fn label(self) -> &'static str;
+}
+
+impl SectionUi for Section {
     fn label(self) -> &'static str {
         match self {
             Self::Nodes => "节点",

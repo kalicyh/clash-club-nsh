@@ -151,7 +151,12 @@ fn metric(s: State, key: Reading) -> View {
         Reading::Profile => ("当前订阅", ink()),
         Reading::Core => ("内核版本", ink()),
     };
-    overview::metric(name, move || reading(s, key), color)
+    match key {
+        Reading::Download | Reading::Upload => {
+            overview::live_metric(name, move || reading(s, key), color)
+        }
+        _ => overview::metric(name, move || reading(s, key), color),
+    }
 }
 
 fn container(mut v: View, props: &BoxStyle) -> View {

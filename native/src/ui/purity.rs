@@ -331,8 +331,8 @@ fn details(report: &Measurement) -> View {
         "评分来源：{}  ·  仅供参考",
         report.source()
     )));
-    if let Some(warning) = report.warning {
-        body = body.child(secondary(warning).text_color(danger()));
+    if let Some(warning) = report.warning.as_deref() {
+        body = body.child(secondary(warning.to_owned()).text_color(danger()));
     }
     let mut rows = vec![(
         "出口 IP",

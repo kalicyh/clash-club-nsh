@@ -104,6 +104,38 @@ pub fn rate(n: u64) -> String {
     format!("{}/s", bytes(n))
 }
 
+/// Renders a high-frequency live numeric value (e.g. 1 Hz speed counters) via
+/// `nsh_core::element::canvas` instead of `Text` nodes so changing digits never
+/// churn NSH's 4,096-entry `MeasureCache`.
+pub fn live_text(
+    value: impl Fn() -> String + 'static,
+    size_px: impl Fn() -> f32 + 'static,
+    weight: &'static str,
+    color: AdaptiveColor,
+    height_px: f32,
+) -> nsh_core::element::CanvasView {
+    let dims = signal((0f32, height_px));
+    nsh_core::element::canvas(move || {
+        let (w, h) = dims.get();
+        let text = value();
+        let sz = size_px();
+        let font = format!("tabular-nums {weight} {sz}px system-ui");
+        let p = Painter::new()
+            .fill_style(resolved(color))
+            .font(&font)
+            .text_align(nsh_core::canvas::CanvasTextAlign::Left)
+            .text_baseline(nsh_core::canvas::CanvasTextBaseline::Middle);
+        let y = (if h > 1. { h } else { height_px }) * 0.5;
+        if w > 1. {
+            p.fill_text_max_width(&text, 0., y, px(w))
+        } else {
+            p.fill_text(&text, 0., y)
+        }
+    })
+    .h(px(height_px))
+    .on_layout(move |b: &Bounds<Points>| dims.set((b.size.width.0, b.size.height.0)))
+}
+
 pub fn label(s: impl IntoReactive<SharedString>) -> Text {
     text(s).text_size(px(13.)).text_color(ink())
 }

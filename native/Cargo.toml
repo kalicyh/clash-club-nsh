@@ -1,13 +1,9 @@
-[package]
-name = "clash-club-native"
-edition = "2024"
-rust-version = "1.97"
-publish = false
-license = "GPL-3.0-only"
-
 [workspace]
+members = [".", "crates/club-core", "crates/club-protocol", "crates/club-daemon"]
+default-members = [".", "crates/club-core", "crates/club-protocol", "crates/club-daemon"]
+resolver = "3"
 
-[dependencies]
+[workspace.dependencies]
 age = { version = "0.13", default-features = false, features = ["armor", "legacy-decrypt"] }
 anyhow = "1"
 base64 = "0.22"
@@ -15,6 +11,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 dirs = "6"
 dunce = "1"
 fancy-regex = "0.20"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 futures-util = { version = "0.3", features = ["sink"] }
 hashbrown = { version = "0.17", default-features = false }
 http-body-util = "0.1"
@@ -22,31 +19,78 @@ hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 ipnet = "2"
-nsh-base = { version = "=0.11.1", default-features = false }
-nsh-core = { version = "=0.11.1", features = ["svg"] }
+libc = "0.2"
+mimalloc = { version = "0.1.52", default-features = false }
 nsh-updater = "=0.11.1"
 quircs = "0.10"
-ring = "0.17"
-subtle = "2.6"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "gzip", "stream", "system-proxy"] }
+ring = "0.17"
 rquickjs = { package = "quickjs-jit", version = "0.14.2" }
 rusqlite = { version = "0.37", features = ["bundled"] }
 semver = "1"
 serde = { version = "1", features = ["derive", "rc"] }
-serde_json = { version = "1", features = ["preserve_order"] }
 serde-saphyr = "1.3"
+serde_json = { version = "1", features = ["preserve_order"] }
+subtle = "2.6"
 tempfile = "3"
 tokio = { version = "1", features = ["rt", "process", "net", "sync", "time", "macros", "io-util"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 url = "2"
 urlencoding = "2"
-uuid = { version = "1", features = ["v4"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+windows-registry = "0.6"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_NetworkManagement_WindowsFirewall",
+    "Win32_Networking_WinInet",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+
+[package]
+name = "clash-club-native"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+license = "GPL-3.0-only"
+
+[[bin]]
+name = "clash-club-ui"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+club-core = { path = "crates/club-core" }
+club-protocol = { path = "crates/club-protocol" }
 file_icon_provider = "1.0.3"
+image = { workspace = true }
+ipnet = { workspace = true }
+mimalloc = { workspace = true }
+nsh-base = { version = "=0.11.1", default-features = false }
+nsh-core = { version = "=0.11.1", features = ["svg"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+url = { workspace = true }
+uuid = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gio = "0.22"
 nsh-platform-linux = { version = "=0.11.1", default-features = false, features = ["svg"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -56,41 +100,25 @@ objc2 = "0.6"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 nsh-platform-windows = { version = "=0.11.1", default-features = false, features = ["svg"] }
-windows-registry = "0.6"
-windows-sys = { version = "0.61", features = [
-    "Win32_Foundation",
-    "Win32_NetworkManagement_IpHelper",
-    "Win32_NetworkManagement_Ndis",
-    "Win32_NetworkManagement_WindowsFirewall",
-    "Win32_Networking_WinInet",
-    "Win32_Networking_WinSock",
-    "Win32_Security",
-    "Win32_Security_Authorization",
-    "Win32_System_Com",
-    "Win32_System_Memory",
-    "Win32_System_Power",
-    "Win32_System_Registry",
-    "Win32_System_Threading",
-    "Win32_UI_Shell",
-    "Win32_UI_WindowsAndMessaging",
-] }
 
 [build-dependencies]
-semver = "1"
-serde_json = "1"
+semver = { workspace = true }
+serde_json = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.build-dependencies]
 embed-resource = "3.0.7"
 
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
-
 [dev-dependencies]
 # Generate classic age fixtures for Concord interoperability tests only.
 age = { version = "0.13", default-features = false, features = ["legacy"] }
+club-core = { path = "crates/club-core", features = ["test-support"] }
+fancy-regex = { workspace = true }
 nsh-engine = { version = "=0.11.1", default-features = false }
 nsh-testing = "=0.11.1"
 qrcode = { version = "0.14", default-features = false }
+reqwest = { workspace = true }
+tempfile = { workspace = true }
+zip = { workspace = true }
 
 [[test]]
 name = "lifecycle"

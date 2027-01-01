@@ -1,0 +1,60 @@
+[package]
+name = "club-core"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+license = "GPL-3.0-only"
+
+[features]
+test-support = []
+
+[dependencies]
+age = { workspace = true }
+anyhow = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+dirs = { workspace = true }
+dunce = { workspace = true }
+fancy-regex = { workspace = true }
+flate2 = { workspace = true }
+futures-util = { workspace = true }
+hashbrown = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+image = { workspace = true }
+ipnet = { workspace = true }
+nsh-updater = { workspace = true }
+quircs = { workspace = true }
+reqwest = { workspace = true }
+ring = { workspace = true }
+rquickjs = { workspace = true }
+rusqlite = { workspace = true }
+semver = { workspace = true }
+serde = { workspace = true }
+serde-saphyr = { workspace = true }
+serde_json = { workspace = true }
+subtle = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true }
+tokio-tungstenite = { workspace = true }
+url = { workspace = true }
+urlencoding = { workspace = true }
+uuid = { workspace = true }
+zip = { workspace = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-registry = { workspace = true }
+windows-sys = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[build-dependencies]
+semver = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+age = { version = "0.13", default-features = false, features = ["legacy"] }
+qrcode = { version = "0.14", default-features = false }

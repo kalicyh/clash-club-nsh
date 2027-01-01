@@ -12,6 +12,7 @@ mod markdown;
 mod mcp;
 mod mesh;
 mod mitm;
+pub(crate) mod occlusion;
 mod overview;
 mod plugins;
 mod portrait;
@@ -77,8 +78,17 @@ fn title_bar_right_padding(base: f32) -> Points {
     px(base)
 }
 
-impl Page {
-    pub(super) fn title(self) -> &'static str {
+use mesh::MeshFieldUi as _;
+use mitm::MitmFieldUi as _;
+
+pub(crate) trait PageUi {
+    fn title(self) -> &'static str;
+    fn path(self) -> &'static str;
+    fn content(self, s: State) -> View;
+}
+
+impl PageUi for Page {
+    fn title(self) -> &'static str {
         match self {
             Self::Overview => "网络概览",
             Self::Profiles => "订阅管理",

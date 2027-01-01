@@ -1,0 +1,38 @@
+[package]
+name = "club-daemon"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+license = "GPL-3.0-only"
+
+[[bin]]
+name = "clash-club"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+club-core = { path = "../club-core" }
+club-protocol = { path = "../club-protocol" }
+mimalloc = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { workspace = true }
+
+[build-dependencies]
+semver = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(target_os = "windows")'.build-dependencies]
+embed-resource = "3.0.7"

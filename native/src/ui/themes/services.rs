@@ -347,7 +347,7 @@ impl State {
         if self.probe_unavailable().is_some() || !self.viewing(Page::Overview) {
             return;
         }
-        let Some(client) = self.client.get() else {
+        let Some(client) = self.service_link() else {
             return;
         };
         let Some(status) = self.status.get_untracked() else {

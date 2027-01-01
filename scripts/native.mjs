@@ -49,31 +49,43 @@ function cargo(args, capture = false) {
 }
 
 function buildNative() {
-  // Package the executable and manifest from the same Cargo invocation, including cache hits.
+  // Package both daemon (`clash-club`) and UI (`clash-club-ui`) executables and
+  // manifest metadata from the same Cargo invocation, including cache hits.
   const messages = cargo(
     [
       'build',
+      '--workspace',
       '--release',
       '--locked',
       '--bin',
-      'clash-club-native',
+      'clash-club',
+      '--bin',
+      'clash-club-ui',
       '--message-format=json-render-diagnostics'
     ],
     true
   )
     .split('\n')
     .map((line) => JSON.parse(line))
-  const bin = messages.find(
-    (m) => m.reason === 'compiler-artifact' && m.target.name === 'clash-club-native' && m.executable
+  const daemonBin = messages.find(
+    (m) => m.reason === 'compiler-artifact' && m.target.name === 'clash-club' && m.executable
+  )
+  const uiBin = messages.find(
+    (m) => m.reason === 'compiler-artifact' && m.target.name === 'clash-club-ui' && m.executable
   )
   const build = messages.find(
-    (m) => m.reason === 'build-script-executed' && m.package_id === bin?.package_id
+    (m) =>
+      m.reason === 'build-script-executed' &&
+      (m.package_id === daemonBin?.package_id || m.package_id === uiBin?.package_id) &&
+      existsSync(join(m.out_dir, 'nsh.json'))
   )
-  if (!bin || !build) throw new Error('Missing native executable or build metadata from Cargo')
+  if (!daemonBin || !uiBin || !build)
+    throw new Error('Missing native executables or build metadata from Cargo')
   const manifest = JSON.parse(readFileSync(join(build.out_dir, 'nsh.json'), 'utf8'))
-  process.stdout.write(`Cargo executable: ${bin.executable}\n`)
+  process.stdout.write(`Cargo executable: ${daemonBin.executable}\n`)
+  process.stdout.write(`Cargo UI executable: ${uiBin.executable}\n`)
   process.stdout.write(`${manifest.name} ${manifest.version} Build ${manifest.build}\n`)
-  return { exe: bin.executable, manifest }
+  return { exe: daemonBin.executable, uiExe: uiBin.executable, manifest }
 }
 
 function copy(source, dest, exe = false) {
@@ -251,7 +263,7 @@ function macInstaller(staging, app, output, manifest) {
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
-  const close = `<pkg-ref id="${manifest.id}"><must-close><app id="${manifest.id}"/></must-close></pkg-ref>`
+  const close = `<pkg-ref id="${manifest.id}"><must-close><app id="${manifest.id}"/><app id="${manifest.id}.ui"/></must-close></pkg-ref>`
   writeFileSync(
     distribution,
     xml.replace(end, () => `<title>${title}</title>\n${close}\n${end}`)
@@ -267,7 +279,22 @@ function macInstaller(staging, app, output, manifest) {
   ])
 }
 
-function macBundle(output, exe, manifest) {
+function writeMacPlist(path, fields, extraXml = '') {
+  const values = Object.entries(fields)
+    .map(([k, v]) => '<key>' + k + '</key><string>' + v + '</string>')
+    .join('\n')
+  writeFileSync(
+    path,
+    '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n' +
+      values +
+      '\n<key>NSHighResolutionCapable</key><true/>\n' +
+      extraXml +
+      '</dict></plist>\n'
+  )
+  run('/usr/bin/plutil', ['-lint', path])
+}
+
+function macBundle(output, exe, uiExe, manifest) {
   const contents = join(output, 'Contents')
   const bin = join(contents, 'MacOS')
   mkdirSync(bin, { recursive: true })
@@ -316,6 +343,37 @@ function macBundle(output, exe, manifest) {
   if (hasLibrary) {
     run('/usr/bin/lipo', [library, '-verify_arch', arch])
   }
+
+  // Bundle the ephemeral GUI process as a signed nested helper app so only the
+  // lightweight resident daemon holds the `org.clash.club` XPC signing identity.
+  const uiApp = join(contents, 'Helpers', 'Clash Club UI.app')
+  const uiContents = join(uiApp, 'Contents')
+  const uiBinDir = join(uiContents, 'MacOS')
+  const uiResDir = join(uiContents, 'Resources')
+  mkdirSync(uiBinDir, { recursive: true })
+  mkdirSync(uiResDir, { recursive: true })
+  const uiBinName = 'clash-club-ui'
+  copy(uiExe, join(uiBinDir, uiBinName), true)
+  run('/usr/bin/lipo', [join(uiBinDir, uiBinName), '-verify_arch', arch])
+  copy(join(root, 'build', 'icon.icns'), join(uiResDir, 'AppIcon.icns'))
+  const uiBundleId = `${manifest.id}.ui`
+  writeMacPlist(join(uiContents, 'Info.plist'), {
+    CFBundleDevelopmentRegion: 'zh_CN',
+    CFBundleDisplayName: manifest.name,
+    CFBundleName: manifest.name,
+    CFBundleIdentifier: uiBundleId,
+    CFBundleExecutable: uiBinName,
+    CFBundleIconFile: 'AppIcon',
+    CFBundlePackageType: 'APPL',
+    CFBundleShortVersionString: manifest.version,
+    CFBundleVersion: String(manifest.build),
+    CFBundleInfoDictionaryVersion: '6.0',
+    LSApplicationCategoryType: 'public.app-category.utilities',
+    LSMinimumSystemVersion: arch === 'arm64' ? '13.0' : '12.0'
+  })
+  sign(uiApp, true, uiBundleId)
+  run('/usr/bin/codesign', ['--verify', '--deep', '--strict', uiApp])
+
   const fields = {
     CFBundleDevelopmentRegion: 'zh_CN',
     CFBundleDisplayName: manifest.name,
@@ -330,17 +388,7 @@ function macBundle(output, exe, manifest) {
     LSApplicationCategoryType: 'public.app-category.utilities',
     LSMinimumSystemVersion: arch === 'arm64' ? '13.0' : '12.0'
   }
-  const plist = join(contents, 'Info.plist')
-  const values = Object.entries(fields)
-    .map(([k, v]) => '<key>' + k + '</key><string>' + v + '</string>')
-    .join('\n')
-  writeFileSync(
-    plist,
-    '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n' +
-      values +
-      '\n<key>NSHighResolutionCapable</key><true/>\n</dict></plist>\n'
-  )
-  run('/usr/bin/plutil', ['-lint', plist])
+  writeMacPlist(join(contents, 'Info.plist'), fields, '<key>LSUIElement</key><true/>\n')
   sign(output, true)
   run('/usr/bin/codesign', ['--verify', '--deep', '--strict', output])
 }
@@ -395,15 +443,16 @@ export async function pack() {
       }
     }
     await resources(res)
-    const { exe, manifest } = buildNative()
+    const { exe, uiExe, manifest } = buildNative()
     const ext = mac ? '.pkg' : win ? '.zip' : '.tar.gz'
     const archive = `clash-club-${manifest.version}-${os}-${cpu}${ext}`
     const output = join(staging, archive)
     if (mac) {
-      macBundle(app, exe, manifest)
+      macBundle(app, exe, uiExe, manifest)
       macInstaller(staging, app, output, manifest)
     } else {
       copy(exe, join(app, 'clash-club' + suffix), true)
+      copy(uiExe, join(app, 'clash-club-ui' + suffix), true)
       copy(
         join(root, 'resources', win ? 'icon.ico' : linux ? 'icon-linux.png' : 'icon.png'),
         join(app, win ? 'icon.ico' : linux ? 'icon-linux.png' : 'icon.png')
@@ -445,14 +494,15 @@ if (
 ) {
   switch (process.argv[2]) {
     case 'dev':
-      cargo(['run', '--locked', '--bin', 'clash-club-native'])
+      cargo(['build', '--workspace', '--locked', '--bin', 'clash-club', '--bin', 'clash-club-ui'])
+      cargo(['run', '--locked', '-p', 'club-daemon', '--bin', 'clash-club'])
       break
     case 'test':
-      cargo(['test', '--locked', '--all-targets'])
+      cargo(['test', '--workspace', '--locked', '--all-targets'])
       break
     case 'check':
       cargo(['fmt', '--all', '--', '--check'])
-      cargo(['clippy', '--locked', '--all-targets', '--', '-D', 'warnings'])
+      cargo(['clippy', '--workspace', '--locked', '--all-targets', '--', '-D', 'warnings'])
       break
     case 'package':
       await pack()

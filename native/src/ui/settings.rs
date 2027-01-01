@@ -1159,14 +1159,10 @@ fn login_flag(
 }
 
 fn login_section(s: State) -> View {
-    use nsh_core::element::desktop::launch_at_login;
-    let value = signal(false);
-    let pending = signal(true);
-    spawn(async move {
-        value.set(launch_at_login().await);
-        pending.set(false)
-    });
-    let on = move || value.get();
+    let on = move || {
+        s.status
+            .with(|st| st.as_ref().is_some_and(|st| st.login_item))
+    };
     let windows = os() == nsh_core::platform::Os::Windows;
     list::entries([
         list::entry(
@@ -1175,17 +1171,9 @@ fn login_section(s: State) -> View {
                 "登录时启动",
                 "由系统管理，macOS 可能需要在登录项中确认",
                 list::switch("登录时启动", on, move || {
-                    let next = !value.get_untracked();
-                    pending.set(true);
-                    spawn(async move {
-                        if let Err(e) = crate::login::set_enabled(next).await {
-                            s.error(format!("更新登录项失败，{e}"))
-                        }
-                        value.set(launch_at_login().await);
-                        pending.set(false)
-                    });
+                    s.send(Action::SetLoginItem(!on()));
                 })
-                .disabled(move || pending.get()),
+                .disabled(move || s.busy.get() || s.status.with(Option::is_none)),
             ),
         ),
         list::entry(
@@ -1960,16 +1948,40 @@ fn settings_item(s: State, item: &SettingsItem) -> View {
                 true,
             ),
         ),
-        TraySpeed => list::entry(
-            Badge::Teal.icon("M3 18a10 10 0 1 1 18 0H3ZM12 14l5-6M5 12h1M8 7l1 1M12 5v1"),
-            flag(
-                s,
-                "托盘显示速率",
-                "关闭窗口后仍订阅实时速率",
-                "traySpeed",
-                true,
-            ),
-        ),
+        TraySpeed => view()
+            .child(list::entry(
+                Badge::Teal.icon("M3 18a10 10 0 1 1 18 0H3ZM12 14l5-6M5 12h1M8 7l1 1M12 5v1"),
+                flag(
+                    s,
+                    "托盘显示速率",
+                    "关闭窗口后仍订阅实时速率",
+                    "traySpeed",
+                    true,
+                ),
+            ))
+            .child(list::icon_separator())
+            .child(list::entry(
+                Badge::Gray.icon("M5 7h14M5 12h14M5 17h10"),
+                list::item(
+                    "关闭窗口后释放界面内存",
+                    "关闭主窗口后自动退出界面进程，后台代理与托盘保持运行",
+                    list::picker(
+                        [
+                            ("immediate", "立即"),
+                            ("30s", "30 秒后"),
+                            ("never", "保持常驻"),
+                        ],
+                        move |id| {
+                            s.config()
+                                .and_then(|c| c.app["uiIdleExit"].as_str().map(str::to_owned))
+                                .unwrap_or_else(|| "30s".to_owned())
+                                == id
+                        },
+                        move |id| s.change(Change::Settings(json!({"uiIdleExit": id}))),
+                        || false,
+                    ),
+                ),
+            )),
         TrafficLogger => list::entry(
             Badge::Violet.icon(Page::Traffic.path()),
             flag(

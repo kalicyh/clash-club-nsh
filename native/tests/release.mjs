@@ -62,6 +62,7 @@ function releaseFixture(t) {
       print!("{}", include_str!(concat!(env!("OUT_DIR"), "/nsh.json")));
     }`
   )
+  writeFileSync(join(native, 'src', 'ui.rs'), 'fn main() {}')
   const manifest = { name: 'Fixture', id: 'org.example.fixture' }
   writeFileSync(join(native, 'nsh.json'), JSON.stringify(manifest))
   writeFileSync(
@@ -70,6 +71,14 @@ function releaseFixture(t) {
 name = "clash-club-native"
 version = "0.0.0"
 edition = "2024"
+
+[[bin]]
+name = "clash-club"
+path = "src/main.rs"
+
+[[bin]]
+name = "clash-club-ui"
+path = "src/ui.rs"
 
 [build-dependencies]
 serde_json = "1"
@@ -95,7 +104,7 @@ semver = "1"
 test('Cargo regenerates native metadata from Git history and release tags', (t) => {
   const { dir, native, manifest, git, env } = releaseFixture(t)
   const run = (ref = '', cwd = native) =>
-    spawnSync('cargo', ['run', '--locked', '--quiet'], {
+    spawnSync('cargo', ['run', '--locked', '--quiet', '--bin', 'clash-club'], {
       cwd,
       encoding: 'utf8',
       env: { ...env, GITHUB_REF: ref }
@@ -234,7 +243,23 @@ test(
     assert.equal(infoPlist.CFBundleVersion, '2')
     assert.equal(infoPlist.CFBundleDisplayName, 'Fixture')
     assert.equal(infoPlist.CFBundleName, 'Fixture')
+    assert.equal(infoPlist.LSUIElement, true)
     assert.equal(infoPlist.LSMinimumSystemVersion, process.arch === 'arm64' ? '13.0' : '12.0')
+    const uiApp = join(app, 'Contents', 'Helpers', 'Clash Club UI.app')
+    execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', uiApp])
+    const uiPlist = JSON.parse(
+      execFileSync('/usr/bin/plutil', [
+        '-convert',
+        'json',
+        '-o',
+        '-',
+        join(uiApp, 'Contents', 'Info.plist')
+      ])
+    )
+    assert.equal(uiPlist.CFBundleIdentifier, 'org.example.fixture.ui')
+    assert.equal(uiPlist.CFBundleExecutable, 'clash-club-ui')
+    assert.equal(uiPlist.CFBundleDisplayName, 'Fixture')
+    assert.equal(uiPlist.LSUIElement, undefined)
     assert.deepEqual(
       readFileSync(join(app, 'Contents', 'Resources', 'service-icons-LICENSE.md')),
       readFileSync(join(native, 'assets', 'services', 'LICENSE.md'))
@@ -248,13 +273,20 @@ test(
     execFileSync('/usr/sbin/pkgutil', ['--expand-full', pkg, product])
     const distribution = readFileSync(join(product, 'Distribution'), 'utf8')
     assert.match(distribution, /<title>Fixture<\/title>/)
-    assert.match(distribution, /<must-close>\s*<app id="org\.example\.fixture"\s*\/>/)
+    assert.match(
+      distribution,
+      /<must-close>\s*<app id="org\.example\.fixture"\s*\/>\s*<app id="org\.example\.fixture\.ui"\s*\/>/
+    )
     const expanded = join(product, 'ClashClub.pkg')
     const bom = execFileSync('/usr/bin/lsbom', [join(expanded, 'Bom')], { encoding: 'utf8' })
     const elevated = bom.split('\n').filter((line) => /\t10[4567]\d{3}\t/.test(line))
     assert.deepEqual(elevated, [], bom)
     assert.match(bom, /Clash Club\.app\/Contents\/Resources\/sidecar\/concord\t100755\t0\/0\t/)
     assert.match(bom, /Clash Club\.app\/Contents\/MacOS\/club-network\t100755\t0\/0\t/)
+    assert.match(
+      bom,
+      /Clash Club\.app\/Contents\/Helpers\/Clash Club UI\.app\/Contents\/MacOS\/clash-club-ui\t100755\t0\/0\t/
+    )
     assert.doesNotMatch(bom, /geoip\.dat|Model\.bin/)
     assert.doesNotMatch(bom, /smart-service|smart-tun|ClashPartyHelper\.pkg|party\.mihomo\.helper/)
     assert.equal(
@@ -283,6 +315,7 @@ test(
         /^Identifier=(.+)$/m
       )?.[1]
     assert.equal(idOf(service), label)
+    assert.equal(idOf(uiApp), 'org.example.fixture.ui')
     assert.equal(idOf(join(bundled, 'concord')), 'org.clash.club.core')
     assert.equal(spawnSync(join(bundled, 'concord')).status, 42)
     assert.doesNotMatch(entitlements(service), /disable-library-validation/)
@@ -423,7 +456,9 @@ test(
   () => {
     const recipe = fileURLToPath(new URL('../linux/PKGBUILD', import.meta.url))
     const install = fileURLToPath(new URL('../linux/clash-club.install', import.meta.url))
-    const privilege = fileURLToPath(new URL('../src/engine/privilege.rs', import.meta.url))
+    const privilege = fileURLToPath(
+      new URL('../crates/club-core/src/engine/privilege.rs', import.meta.url)
+    )
     for (const version of ['3.9.2', '10.12.34']) {
       const output = execFileSync(
         'bash',

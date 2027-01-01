@@ -19,6 +19,28 @@ pub(super) fn metric(
         )
 }
 
+pub(super) fn live_metric(
+    title: &'static str,
+    value: impl Fn() -> String + 'static,
+    tone: AdaptiveColor,
+) -> View {
+    view()
+        .gap(px(5.))
+        .flex_1()
+        .min_w(px(0.))
+        .child(secondary(title))
+        .child(
+            live_text(
+                value,
+                || if window().width.0 < 960. { 18. } else { 22. },
+                "600",
+                tone,
+                28.,
+            )
+            .w_full(),
+        )
+}
+
 fn welcome(s: State) -> View {
     let has_profiles = s
         .config()
@@ -189,12 +211,16 @@ pub(super) fn traffic(s: State) -> View {
                     )
                     .child(
                         row()
-                            .child(metric(
+                            .child(live_metric(
                                 "↓ 下载",
                                 move || rate(s.speed.get().down),
                                 download(),
                             ))
-                            .child(metric("↑ 上传", move || rate(s.speed.get().up), upload()))
+                            .child(live_metric(
+                                "↑ 上传",
+                                move || rate(s.speed.get().up),
+                                upload(),
+                            ))
                             .child(metric(
                                 "活动连接",
                                 move || s.summary.with(|c| c.count.to_string()),

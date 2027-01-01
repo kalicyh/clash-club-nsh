@@ -10,6 +10,7 @@ SetCompressor /SOLID lzma
 
 !define APP "$INSTDIR\app"
 !define EXE "${APP}\clash-club.exe"
+!define UI_EXE "${APP}\clash-club-ui.exe"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\org.mihomo-party.clash-club.native"
 
 Name "${PRODUCT}"
@@ -54,6 +55,7 @@ LangString Portable ${LANG_ENGLISH} "Back up and move the portable copy out of t
 
 !macro CheckApp
   !insertmacro CheckClosed "${EXE}"
+  !insertmacro CheckClosed "${UI_EXE}"
   !insertmacro CheckClosed "${APP}\resources\sidecar\concord.exe"
 !macroend
 
@@ -102,6 +104,7 @@ Section "Uninstall"
   ${EndIf}
   ; Only remove shipped files. Keep profiles, portable data and user-added files.
   Delete "${EXE}"
+  Delete "${UI_EXE}"
   Delete "${APP}\icon.ico"
   Delete "${APP}\resources\LICENSE"
   Delete "${APP}\resources\service-icons-LICENSE.md"

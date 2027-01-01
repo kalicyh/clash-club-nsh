@@ -74,7 +74,9 @@ impl Preview {
     }
 
     fn request_for(self, s: State, id: String, names: Vec<String>) {
-        let Some(client) = s.client.get() else { return };
+        let Some(client) = s.service_link() else {
+            return;
+        };
         let serial = if names.is_empty() {
             self.reset();
             self.loading.set(true);

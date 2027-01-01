@@ -246,8 +246,15 @@ fn group(title: &'static str, first: View, second: View) -> View {
     list::group(title, list::rows([first, second]))
 }
 
-impl Field {
-    pub(super) fn title(self) -> &'static str {
+pub(super) trait MeshFieldUi {
+    fn title(self) -> &'static str;
+    fn input(self, ts: &Value) -> String;
+    fn value(self, s: State) -> String;
+    fn row(self, s: State) -> View;
+}
+
+impl MeshFieldUi for Field {
+    fn title(self) -> &'static str {
         match self {
             Self::ControlUrl => "控制服务器",
             Self::Hostname => "设备名称",

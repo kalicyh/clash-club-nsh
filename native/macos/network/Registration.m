@@ -32,6 +32,49 @@ int ClubLoginLaunchState(void) {
     return atomic_load(&loginLaunchState);
 }
 
+bool ClubLoginItemEnabled(void) {
+    @autoreleasepool {
+        if (@available(macOS 13.0, *)) {
+            SMAppServiceStatus status = SMAppService.mainAppService.status;
+            return status == SMAppServiceStatusEnabled ||
+                   status == SMAppServiceStatusRequiresApproval;
+        }
+        return false;
+    }
+}
+
+bool ClubSetLoginItem(bool enabled, char **errorOut) {
+    @autoreleasepool {
+        if (errorOut) *errorOut = NULL;
+        if (@available(macOS 13.0, *)) {
+            SMAppService *service = SMAppService.mainAppService;
+            NSError *error = nil;
+            BOOL ok = enabled ? [service registerAndReturnError:&error]
+                              : [service unregisterAndReturnError:&error];
+            SMAppServiceStatus status = service.status;
+            if (enabled) {
+                if (ok || status == SMAppServiceStatusEnabled ||
+                    status == SMAppServiceStatusRequiresApproval) {
+                    return true;
+                }
+            } else {
+                if (ok || status == SMAppServiceStatusNotRegistered ||
+                    status == SMAppServiceStatusNotFound) {
+                    return true;
+                }
+            }
+            if (errorOut) {
+                NSString *msg = error.localizedDescription ?: @"无法更新登录项";
+                const char *utf8 = msg.UTF8String;
+                if (utf8) *errorOut = strdup(utf8);
+            }
+            return false;
+        }
+        if (errorOut) *errorOut = strdup("当前 macOS 版本不支持 SMAppService 登录项");
+        return false;
+    }
+}
+
 // 0 ready, 1 needs approval, 2 missing/unsigned, 3 registration failed,
 // 4 service metadata is not available to SMAppService.
 static BOOL ClubLegacyServiceAvailable(void) {

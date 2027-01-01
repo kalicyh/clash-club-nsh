@@ -58,7 +58,7 @@ New-Item -Path $keep -ItemType File -Value 'keep' -Force | Out-Null
 # synchronously instead of copying itself to %TEMP% and exiting early.
 Invoke-Setup "$root\Uninstall.exe" "/S _?=$root"
 if ((Get-Content -LiteralPath $keep -Raw) -cne 'keep') { throw 'Uninstaller removed user data' }
-foreach ($path in @($key, "$app\clash-club.exe", "$app\resources", "$app\icon.ico") + $shortcuts) {
+foreach ($path in @($key, "$app\clash-club.exe", "$app\clash-club-ui.exe", "$app\resources", "$app\icon.ico") + $shortcuts) {
     if (Test-Path -LiteralPath $path) { throw "Uninstaller left $path" }
 }
 Write-Host "Verified installation, repair and removal of Clash Club $version"
