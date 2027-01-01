@@ -213,9 +213,6 @@ fn set_enabled_sync(enabled: bool) -> Result<()> {
     #[cfg(target_os = "windows")]
     {
         let key = windows_registry::CURRENT_USER
-            .options()
-            .read()
-            .write()
             .create(r"Software\Microsoft\Windows\CurrentVersion\Run")?;
         if enabled {
             let exe = program_path()?;

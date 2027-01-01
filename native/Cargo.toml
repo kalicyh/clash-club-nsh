@@ -91,6 +91,7 @@ url = { workspace = true }
 uuid = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+gio = "0.22"
 nsh-platform-linux = { version = "=0.11.1", default-features = false, features = ["svg"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -126,14 +127,11 @@ harness = false
 
 [profile.dev]
 debug = 0
-
 # Local test binaries have no debug info to strip. Avoid invoking a separate
 # objcopy for each test host, especially through macOS compiler wrappers.
-[profile.dev.package.clash-club-native]
 strip = "none"
 
 [profile.release]
 lto = "thin"
 strip = "symbols"
-codegen-units = 1
 opt-level = "s"

@@ -70,7 +70,7 @@ fn load_tray_icon(hinstance: windows_sys::Win32::Foundation::HMODULE) -> HICON {
                 )
             };
             if !h.is_null() {
-                return h as HICON;
+                return h;
             }
         }
     }
@@ -287,17 +287,18 @@ pub fn init(tx: mpsc::UnboundedSender<TrayCommand>) -> (WinTrayHandle, impl FnOn
         unsafe {
             let hinstance = GetModuleHandleW(std::ptr::null());
             let class_name = wide("ClashClubDaemonTrayClass");
+            let title = wide("Clash Club");
             let wc = WNDCLASSW {
                 lpfnWndProc: Some(wnd_proc),
                 hInstance: hinstance,
                 lpszClassName: class_name.as_ptr(),
-                ..std::mem::zeroed()
+                ..Default::default()
             };
             RegisterClassW(&wc);
             let hwnd = CreateWindowExW(
                 0,
                 class_name.as_ptr(),
-                wide("Clash Club").as_ptr(),
+                title.as_ptr(),
                 0,
                 0,
                 0,
@@ -313,19 +314,21 @@ pub fn init(tx: mpsc::UnboundedSender<TrayCommand>) -> (WinTrayHandle, impl FnOn
             }
             *shared.hwnd.lock().unwrap() = hwnd as isize;
             let icon = load_tray_icon(hinstance);
-            let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
-            nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
-            nid.hWnd = hwnd;
-            nid.uID = 1;
-            nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
-            nid.uCallbackMessage = WM_TRAY_ICON;
-            nid.hIcon = icon;
-            for (dst, src) in nid.szTip.iter_mut().zip(wide("Clash Club")) {
+            let mut nid = NOTIFYICONDATAW {
+                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: hwnd,
+                uID: 1,
+                uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+                uCallbackMessage: WM_TRAY_ICON,
+                hIcon: icon,
+                ..Default::default()
+            };
+            for (dst, src) in nid.szTip.iter_mut().zip(title) {
                 *dst = src;
             }
             Shell_NotifyIconW(NIM_ADD, &nid);
 
-            let mut msg: MSG = std::mem::zeroed();
+            let mut msg = MSG::default();
             while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
