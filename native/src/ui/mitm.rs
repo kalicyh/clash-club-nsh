@@ -258,10 +258,57 @@ fn certificate_section(s: State) -> View {
         ))
 }
 
-fn modules_section(s: State, offset: Signal<usize>) -> View {
+fn modules_section(s: State) -> View {
+    let modules_row = link_row(
+        "模块列表",
+        "管理已导入的本地模块与内联模块",
+        move || {
+            let Some(c) = s.config() else {
+                return String::new();
+            };
+            let items = cfg::modules(&c.control);
+            if items.is_empty() {
+                "未添加".into()
+            } else {
+                let enabled = items
+                    .iter()
+                    .filter(|item| item["enabled"].as_bool().unwrap_or(true))
+                    .count();
+                if enabled == items.len() {
+                    format!("{} 个模块", items.len())
+                } else {
+                    format!("{enabled}/{} 已启用", items.len())
+                }
+            }
+        },
+        move || s.follow_card(Page::MitmModules),
+    );
+
+    let policy_row = link_row(
+        "策略映射",
+        "将模块内的策略名映射到本机节点或代理组",
+        move || {
+            let Some(c) = s.config() else {
+                return String::new();
+            };
+            let pairs = cfg::module_policy(&c.control);
+            if pairs.is_empty() {
+                "未配置".into()
+            } else {
+                format!("已配置 {} 项", pairs.len())
+            }
+        },
+        move || open_field(s, Field::ModulePolicy),
+    );
+
+    list::group("模块", list::rows([modules_row, policy_row]))
+}
+
+pub(super) fn modules_page(s: State) -> View {
+    let offset = signal(0usize);
     let import_local = move || {
         library::pick(s, "导入本地模块", false, move |path| {
-            if s.viewing(Page::Mitm) {
+            if s.viewing(Page::Mitm) || s.viewing(Page::MitmModules) {
                 s.change(Change::MitmImportModule(path));
             }
         })
@@ -269,7 +316,7 @@ fn modules_section(s: State, offset: Signal<usize>) -> View {
     let toolbar = row()
         .flex_wrap()
         .gap(px(8.))
-        .child(button("导入本地模块", import_local))
+        .child(primary_button("导入本地模块", import_local))
         .child(button("新建内联模块", move || open_module(s, None)))
         .child(when(
             move || s.running(),
@@ -287,28 +334,34 @@ fn modules_section(s: State, offset: Signal<usize>) -> View {
         let revision = st.revision;
         let configured = cfg::modules(&st.config.control);
         let live = s.modules.get();
-        let mut body = view().gap_2();
+        let mut body = view().gap(px(10.));
         if live.as_ref().is_some_and(|l| l.requested) {
-            body = body.child(secondary(
+            body = body.child(list::note(
                 "已提交刷新请求。下载在后台进行，可再次查看模块状态。",
             ));
         }
         let count = configured.len();
         if count == 0 {
-            if let Some(live) = live
-                && !live.rows.is_empty()
-            {
-                body = body.child(secondary("运行配置已加载模块，但当前列表为空。"));
+            let detail = if live.as_ref().is_some_and(|l| !l.rows.is_empty()) {
+                "运行配置已加载模块，但当前本机模块列表为空。"
             } else {
-                body = body.child(secondary(
-                    "尚未添加模块。支持导入本地 Surge / Loon / Quantumult X / Stash 模块，或新建内联模块。",
-                ));
-            }
-            return body;
+                "支持导入本地 Surge / Loon / Quantumult X / Stash 模块，或新建内联模块。"
+            };
+            return body.child(
+                list::panel().child(
+                    list::form()
+                        .py(px(24.))
+                        .items_center()
+                        .gap(px(6.))
+                        .child(label("尚未添加模块").font_weight(FontWeight::MEDIUM))
+                        .child(secondary(detail)),
+                ),
+            );
         }
-        const PAGE: usize = 6;
+        const PAGE: usize = 12;
         let start = offset.get().min(count.saturating_sub(1) / PAGE * PAGE);
         let end = (start + PAGE).min(count);
+        let mut rows_vec = Vec::with_capacity(end - start);
         for (i, item) in configured[start..end].iter().enumerate() {
             let idx = start + i;
             let raw_name = string(item, "name");
@@ -348,23 +401,15 @@ fn modules_section(s: State, offset: Signal<usize>) -> View {
             .disabled(move || s.busy.get());
 
             let remove_name = display_name.clone();
-            let mut row_line = row()
+            let mut controls = row()
                 .flex_wrap()
                 .gap(px(8.))
                 .items_center()
-                .child(
-                    view()
-                        .flex_1()
-                        .min_w(px(180.))
-                        .gap(px(2.))
-                        .child(label(display_name.clone()).truncate())
-                        .child(secondary(subtitle).truncate()),
-                )
                 .child(toggle)
                 .child(button("编辑", move || open_module(s, Some(idx))));
             if let Some(target) = live_match.and_then(|r| r.refresh.clone()) {
                 let refresh_name = display_name.clone();
-                row_line = row_line.child(button("刷新资源", move || {
+                controls = controls.child(button("刷新资源", move || {
                     let message = format!(
                         "内核将重新请求「{refresh_name}」在本机配置的资源，更新内容可能改变规则或脚本。仅刷新可信模块。"
                     );
@@ -376,7 +421,7 @@ fn modules_section(s: State, offset: Signal<usize>) -> View {
                     )
                 }));
             }
-            row_line = row_line.child(button("移除", move || {
+            controls = controls.child(button("移除", move || {
                 s.confirm_destructive(
                     "移除模块",
                     format!(
@@ -389,8 +434,28 @@ fn modules_section(s: State, offset: Signal<usize>) -> View {
                     }),
                 )
             }));
-            body = body.child(row_line);
+            let row_line = row()
+                .flex_wrap()
+                .min_h(px(54.))
+                .py(px(10.))
+                .gap(px(10.))
+                .items_center()
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(180.))
+                        .gap(px(3.))
+                        .child(
+                            label(display_name.clone())
+                                .font_weight(FontWeight::MEDIUM)
+                                .truncate(),
+                        )
+                        .child(secondary(subtitle).truncate()),
+                )
+                .child(controls);
+            rows_vec.push(row_line);
         }
+        body = body.child(list::rows(rows_vec));
         if count > PAGE {
             body = body.child(
                 row()
@@ -407,29 +472,14 @@ fn modules_section(s: State, offset: Signal<usize>) -> View {
         body
     });
 
-    let policy_row = link_row(
-        "策略映射",
-        "将模块内的策略名映射到本机节点或代理组",
-        move || {
-            let Some(c) = s.config() else {
-                return String::new();
-            };
-            let pairs = cfg::module_policy(&c.control);
-            if pairs.is_empty() {
-                "未配置".into()
-            } else {
-                format!("已配置 {} 项", pairs.len())
-            }
-        },
-        move || open_field(s, Field::ModulePolicy),
-    );
-
-    list::group(
-        "模块",
-        view()
-            .child(list::form().child(toolbar).child(list_view))
-            .child(list::separator())
-            .child(policy_row),
+    scrolled(
+        stack()
+            .gap(px(12.))
+            .child(toolbar)
+            .child(list_view)
+            .child(list::note(
+                "模块仅保存在本机内核配置中，不会随订阅、覆写或备份同步。修改模块后若内核正在运行将自动重载配置。",
+            )),
     )
 }
 
@@ -622,13 +672,12 @@ fn diagnostics_section(s: State) -> View {
 }
 
 pub(super) fn page(s: State) -> View {
-    let offset = signal(0usize);
     scrolled(
         stack()
             .gap(px(12.))
             .child(enable_section(s))
             .child(certificate_section(s))
-            .child(modules_section(s, offset))
+            .child(modules_section(s))
             .child(hostname_section(s))
             .child(options_section(s))
             .child(diagnostics_section(s)),
@@ -699,9 +748,15 @@ pub(super) fn field_editor(s: State, revision: u64, field: Field) -> View {
         s.change(Change::MitmField(revision, field, s.draft.get_untracked()));
     });
     let body = view()
+        .flex_1()
+        .min_h(px(0.))
         .gap_3()
-        .child(area(field.title(), field.hint(), s.draft).h(px(190.)))
-        .child(secondary(field.note()));
+        .child(
+            area(field.title(), field.hint(), s.draft)
+                .flex_1()
+                .min_h(px(120.)),
+        )
+        .child(secondary(field.note()).flex_shrink_0());
     let footer_hint = if flag_enabled(s) && s.running() {
         "保存后将重载内核配置"
     } else {
@@ -793,48 +848,76 @@ pub(super) fn module_editor(s: State, revision: u64, index: Option<usize>) -> Vi
             move || enabled.update(|v| *v = !*v),
         ));
 
-    let body = view()
-        .gap_3()
-        .child(text_field("模块名称", "在配置中保持唯一", name, false, true))
-        .child(mode_row)
+    let body = scroll()
+        .fade_edges()
+        .flex_1()
+        .min_h(px(0.))
         .child(
-            when(
-                move || use_path.get(),
-                move || {
+            view()
+                .gap(px(12.))
+                .pb(px(4.))
+                .child(
                     view()
-                        .gap_1()
-                        .child(field(
-                            "相对路径（位于工作目录 mitm/ 下）",
-                            "modules/example.sgmodule",
-                            path,
-                            false,
-                        ))
-                        .child(secondary("建议使用「导入本地模块」自动复制到工作目录 mitm/modules/。"))
-                },
-            )
-            .otherwise(move || {
-                area(
-                    "模块内容（Surge / Loon / QX / Stash）",
-                    "#!name=示例\n[MITM]\nhostname = %APPEND% api.example.com\n[URL Rewrite]\n^https://ads\\.example\\.com/ _ reject",
-                    text,
+                        .gap(px(6.))
+                        .child(secondary("模块名称"))
+                        .child(text_field("模块名称", "在配置中保持唯一", name, false, true)),
                 )
-                .h(px(160.))
-            }),
-        )
-        .child(
-            area(
-                "模块参数（可选）",
-                "YAML 映射或「键 = 值」，例如：\nregion: us",
-                arguments,
-            )
-            .h(px(72.)),
-        )
-        .child(field(
-            "下载资源 User-Agent（可选）",
-            "留空使用全局默认",
-            user_agent,
-            false,
-        ));
+                .child(mode_row)
+                .child(
+                    when(
+                        move || use_path.get(),
+                        move || {
+                            view()
+                                .gap(px(6.))
+                                .child(field(
+                                    "相对路径（位于工作目录 mitm/ 下）",
+                                    "modules/example.sgmodule",
+                                    path,
+                                    false,
+                                ))
+                                .child(secondary(
+                                    "建议使用「导入本地模块」自动复制到工作目录 mitm/modules/。",
+                                ))
+                        },
+                    )
+                    .otherwise(move || {
+                        view()
+                            .gap(px(6.))
+                            .child(secondary("模块内容（Surge / Loon / QX / Stash）"))
+                            .child(
+                                area(
+                                    "模块内容（Surge / Loon / QX / Stash）",
+                                    "#!name=示例\n[MITM]\nhostname = %APPEND% api.example.com\n[URL Rewrite]\n^https://ads\\.example\\.com/ _ reject",
+                                    text,
+                                )
+                                .flex_none()
+                                .min_h(px(140.))
+                                .h(px(160.)),
+                            )
+                    }),
+                )
+                .child(
+                    view()
+                        .gap(px(6.))
+                        .child(secondary("模块参数（可选）"))
+                        .child(
+                            area(
+                                "模块参数（可选）",
+                                "YAML 映射或「键 = 值」，例如：\nregion: us",
+                                arguments,
+                            )
+                            .flex_none()
+                            .min_h(px(76.))
+                            .h(px(84.)),
+                        ),
+                )
+                .child(field(
+                    "下载资源 User-Agent（可选）",
+                    "留空使用全局默认",
+                    user_agent,
+                    false,
+                )),
+        );
 
     let footer_hint = if flag_enabled(s) && s.running() {
         "保存后将重载内核配置"

@@ -307,9 +307,10 @@ mod tests {
     async fn framed_messages_roundtrip_all_special_wire_types() -> Result<()> {
         let (mut client_io, mut server_io) = tokio::io::duplex(128 * 1024);
 
-        // 1. Page::Custom(3), Page::TailscaleStatus, Page::ThemeSettings
+        // 1. Page::Custom(3), Page::MitmModules, Page::TailscaleStatus, Page::ThemeSettings
         for page in [
             Some(Page::Custom(3)),
+            Some(Page::MitmModules),
             Some(Page::TailscaleStatus),
             Some(Page::ThemeSettings),
             Some(Page::Proxies),

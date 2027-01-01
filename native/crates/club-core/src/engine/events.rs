@@ -39,6 +39,8 @@ pub enum Page {
     Dns,
     Sniffer,
     Mitm,
+    #[serde(skip)]
+    MitmModules,
     Tailscale,
     #[serde(skip)]
     TailscaleStatus,
@@ -53,8 +55,8 @@ pub enum Page {
 }
 
 /// Lossless wire serde for `Page` over local IPC, preserving transient pages
-/// (`TailscaleStatus`, `ThemeSettings`, `Custom(u8)`) that `#[serde(skip)]`
-/// intentionally omits from persisted `themes.json`.
+/// (`MitmModules`, `TailscaleStatus`, `ThemeSettings`, `Custom(u8)`) that
+/// `#[serde(skip)]` intentionally omits from persisted `themes.json`.
 pub mod page_wire {
     use super::Page;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -78,6 +80,7 @@ pub mod page_wire {
         Dns,
         Sniffer,
         Mitm,
+        MitmModules,
         Tailscale,
         TailscaleStatus,
         Plugins,
@@ -106,6 +109,7 @@ pub mod page_wire {
                 Page::Dns => Self::Dns,
                 Page::Sniffer => Self::Sniffer,
                 Page::Mitm => Self::Mitm,
+                Page::MitmModules => Self::MitmModules,
                 Page::Tailscale => Self::Tailscale,
                 Page::TailscaleStatus => Self::TailscaleStatus,
                 Page::Plugins => Self::Plugins,
@@ -136,6 +140,7 @@ pub mod page_wire {
                 WirePage::Dns => Self::Dns,
                 WirePage::Sniffer => Self::Sniffer,
                 WirePage::Mitm => Self::Mitm,
+                WirePage::MitmModules => Self::MitmModules,
                 WirePage::Tailscale => Self::Tailscale,
                 WirePage::TailscaleStatus => Self::TailscaleStatus,
                 WirePage::Plugins => Self::Plugins,

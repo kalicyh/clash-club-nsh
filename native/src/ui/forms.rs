@@ -59,7 +59,7 @@ pub(super) fn overlay(s: State, value: Panel) -> View {
         Panel::Rename(..) => ("重命名".into(), 470., 256.),
         Panel::MeshField(_, field) => (field.title().into(), 510., 296.),
         Panel::MeshProxy(..) => ("前置代理".into(), 560., 590.),
-        Panel::MitmField(_, field) => (field.title().into(), 580., 392.),
+        Panel::MitmField(_, field) => (field.title().into(), 580., 420.),
         Panel::MitmModule(_, index) => (
             if index.is_some() {
                 "编辑 MITM 模块"
@@ -68,7 +68,7 @@ pub(super) fn overlay(s: State, value: Panel) -> View {
             }
             .into(),
             640.,
-            580.,
+            660.,
         ),
         Panel::WebDav => ("WebDAV 设置".into(), 620., 560.),
         Panel::McpConnection => ("MCP 连接设置".into(), 500., 356.),
@@ -131,6 +131,8 @@ pub(super) fn overlay(s: State, value: Panel) -> View {
             | Panel::MeslLogin { .. }
             | Panel::UserAgent(..)
             | Panel::MeshField(..)
+            | Panel::MitmField(..)
+            | Panel::MitmModule(..)
             | Panel::McpConnection
     );
     let preferred_height = signal(height);
@@ -307,6 +309,7 @@ pub(super) fn framed_dialog_with_close(
             view()
                 .flex_1()
                 .min_h(px(0.))
+                .overflow_hidden()
                 .px(px(20.))
                 .py(px(16.))
                 .disabled(move || s.saving())

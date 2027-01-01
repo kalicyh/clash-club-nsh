@@ -3627,6 +3627,9 @@ fn https_diagnostic_actions_require_confirmation() -> Result<(), String> {
         app.wait_for("role:alertdialog")?;
         app.press("label:取消 >> nth=0")?;
     }
+    app.scroll("启用 MITM", px(-400.))?;
+    app.press("label:模块列表")?;
+    app.wait_for("MITM 模块")?;
     app.wait_for("查看模块状态")?;
     Ok(())
 }
@@ -3639,7 +3642,6 @@ fn http_test_requires_a_valid_port_and_explicit_consent() -> Result<(), String> 
     app.wait_for("label:前往MITM")?;
     app.press("label:前往MITM")?;
     app.wait_for("MITM 设置")?;
-    app.scroll("启用 MITM", px(700.))?;
     app.press("离线检查、脚本试运行与回环抓包")?;
     app.scroll("启用 MITM", px(400.))?;
     app.wait_for("开始回环测试")?;
@@ -3777,6 +3779,21 @@ fn mitm_more_card_and_page_manage_options_hostnames_and_modules() -> Result<(), 
     app.press("label:移除信任")?;
     app.wait_for("本机 CA · 系统未信任")?;
 
+    // Edit policy mapping and verify modal note does not overlap footer button
+    app.press("label:策略映射")?;
+    app.wait_for("label:保存策略映射")?;
+    let policy_note = app
+        .screen()
+        .layout("模块中声明的策略名（如 PROXY）会映射为右侧指定的节点或代理组。")?
+        .unwrap();
+    let policy_save = app.screen().layout("label:保存策略映射")?.unwrap();
+    assert!(
+        !policy_note.clipped && policy_note.bounds.bottom() + px(12.) <= policy_save.bounds.top(),
+        "policy modal overlap: note={policy_note:?}, save={policy_save:?}"
+    );
+    app.press("label:取消")?;
+    app.wait_for("MITM 设置")?;
+
     // Edit hostnames
     app.press("label:解密主机名")?;
     app.wait_for("label:保存主机名")?;
@@ -3784,9 +3801,30 @@ fn mitm_more_card_and_page_manage_options_hostnames_and_modules() -> Result<(), 
     app.press("label:保存主机名")?;
     app.wait_for("*.example.com, -login.example.com")?;
 
-    // Create, toggle, and remove an inline module
+    // Open standalone modules list page, create an inline module, and verify modal layout
+    app.press("label:模块列表")?;
+    app.wait_for("MITM 模块")?;
+    app.wait_for("尚未添加模块")?;
     app.press("新建内联模块")?;
     app.wait_for("label:添加模块")?;
+    for label in [
+        "模块名称",
+        "模块内容（Surge / Loon / QX / Stash）",
+        "模块参数（可选）",
+        "下载资源 User-Agent（可选）",
+    ] {
+        let node = app.screen().layout(label)?.unwrap();
+        assert!(!node.hidden && !node.clipped, "{label}: {node:?}");
+    }
+    let ua_input = app
+        .screen()
+        .layout("label:下载资源 User-Agent（可选）")?
+        .unwrap();
+    let add_save = app.screen().layout("label:添加模块")?.unwrap();
+    assert!(
+        !ua_input.hidden && ua_input.bounds.bottom() + px(12.) <= add_save.bounds.top(),
+        "module modal overlap: ua_input={ua_input:?}, save={add_save:?}"
+    );
     app.type_text("label:模块名称", "AdBlock")?;
     app.type_text(
         "label:模块内容（Surge / Loon / QX / Stash）",
@@ -3794,6 +3832,11 @@ fn mitm_more_card_and_page_manage_options_hostnames_and_modules() -> Result<(), 
     )?;
     app.press("label:添加模块")?;
     app.wait_for("AdBlock")?;
+
+    // Return to MITM settings and verify module count summary updated
+    app.press("label:返回MITM")?;
+    app.wait_for("MITM 设置")?;
+    app.wait_for("1 个模块")?;
 
     // Toggle options: HTTP/2 (immediate), untrusted decrypt (with confirmation)
     app.scroll("启用 MITM", px(500.))?;

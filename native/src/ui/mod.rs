@@ -106,6 +106,7 @@ impl PageUi for Page {
             Self::Dns => "DNS",
             Self::Sniffer => "域名嗅探",
             Self::Mitm => "MITM",
+            Self::MitmModules => "MITM 模块",
             Self::Tailscale => "Tailscale 组网",
             Self::TailscaleStatus => "组网状态",
             Self::Plugins => "插件",
@@ -141,7 +142,7 @@ impl PageUi for Page {
             Self::Tun => "M3 4h18v12H3zM12 16v4M8 20h8M7 10h3l2-3 2 6 2-3h2",
             Self::Dns => "M4 4h16v6H4zM4 14h16v6H4zM7 7h1M7 17h1",
             Self::Sniffer => "M3 10a7 7 0 1 0 14 0 7 7 0 1 0-14 0M15 15l6 6M7 10h2l1-2 2 4 1-2",
-            Self::Mitm => {
+            Self::Mitm | Self::MitmModules => {
                 "M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3ZM9.5 12l1.8 1.8 3.5-3.8"
             }
             Self::Tailscale | Self::TailscaleStatus => {
@@ -164,6 +165,7 @@ impl PageUi for Page {
         match self {
             Self::Themes => themes::page(s),
             Self::Mitm => mitm::page(s),
+            Self::MitmModules => mitm::modules_page(s),
             Self::Tailscale => mesh::settings(s),
             Self::TailscaleStatus => mesh::status(s),
             Self::Plugins => plugins::page(s),
@@ -677,6 +679,7 @@ fn page_area(s: State, page: Page) -> View {
             | Page::Dns
             | Page::Sniffer
             | Page::Mitm
+            | Page::MitmModules
             | Page::Core
             | Page::Tailscale
             | Page::ThemeSettings

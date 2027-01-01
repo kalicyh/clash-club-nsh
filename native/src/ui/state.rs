@@ -495,7 +495,10 @@ impl State {
             if let Some(i) = path.iter().position(|p| *p == page) {
                 path.truncate(i);
             } else if matches!(current, Page::Custom(_) | Page::Settings)
-                || matches!(page, Page::ThemeSettings | Page::TailscaleStatus)
+                || matches!(
+                    page,
+                    Page::ThemeSettings | Page::TailscaleStatus | Page::MitmModules
+                )
             {
                 path.push(current);
             } else {
@@ -515,10 +518,13 @@ impl State {
                 .set(page == Page::Proxies && !query.is_empty());
             self.filter.set(query);
         });
-        // Both tailnet views use the same watch. It won't send a second initial snapshot.
+        // Paired subviews share the same watch and cached state.
         if !matches!(
             (old, page),
-            (Page::Tailscale, Page::TailscaleStatus) | (Page::TailscaleStatus, Page::Tailscale)
+            (Page::Tailscale, Page::TailscaleStatus)
+                | (Page::TailscaleStatus, Page::Tailscale)
+                | (Page::Mitm, Page::MitmModules)
+                | (Page::MitmModules, Page::Mitm)
         ) {
             self.discard_page_data();
         }
@@ -534,6 +540,7 @@ impl State {
     // Speed charts alone only need the lightweight traffic stream.
     pub fn view_subscription(self, page: Option<Page>) -> Action {
         match page {
+            Some(Page::MitmModules) => Action::View(Some(Page::Mitm)),
             Some(Page::TailscaleStatus) => Action::View(Some(Page::Tailscale)),
             Some(Page::Overview) if self.needs_routes() => Action::ViewRoutes,
             Some(Page::Custom(index)) if self.themes.current(|p| p.needs_summary(index)) => {
@@ -1055,7 +1062,7 @@ impl State {
                 self.mitm_ca.set(status);
             }
             Event::MitmModules(modules) => {
-                if self.viewing(Page::Mitm) && self.running() {
+                if (self.viewing(Page::Mitm) || self.viewing(Page::MitmModules)) && self.running() {
                     self.modules.set(Some(modules));
                 }
             }
