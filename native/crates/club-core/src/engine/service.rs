@@ -173,6 +173,8 @@ pub(super) struct Service {
     shutdown: Option<watch::Receiver<bool>>,
     network_refresh_at: Option<tokio::time::Instant>,
     last_network_refresh: Option<tokio::time::Instant>,
+    #[cfg(all(target_os = "macos", not(test)))]
+    network_offline_deferrals: u8,
     pending_proxy: Option<Arc<Lease>>,
     tun_override: Option<bool>,
     started_at_login: bool,
@@ -330,6 +332,8 @@ impl Service {
             shutdown: None,
             network_refresh_at: None,
             last_network_refresh: None,
+            #[cfg(all(target_os = "macos", not(test)))]
+            network_offline_deferrals: 0,
             pending_proxy: None,
             tun_override: None,
             started_at_login: false,
@@ -681,6 +685,10 @@ impl Service {
                         const NETWORK_REFRESH_COOLDOWN: Duration = Duration::from_secs(10);
                         let now = tokio::time::Instant::now();
                         if super::network::link_changed() {
+                            #[cfg(all(target_os = "macos", not(test)))]
+                            {
+                                self.network_offline_deferrals = 0;
+                            }
                             let earliest = self
                                 .last_network_refresh
                                 .map(|at| at + NETWORK_REFRESH_COOLDOWN)
@@ -690,11 +698,20 @@ impl Service {
                         }
                         if self.network_refresh_at.is_some_and(|at| now >= at) {
                             self.network_refresh_at = None;
-                            self.last_network_refresh = Some(now);
-                            self.handle_network_change().await;
+                            if self.handle_network_change().await {
+                                self.last_network_refresh = Some(now);
+                                #[cfg(all(target_os = "macos", not(test)))]
+                                {
+                                    self.network_offline_deferrals = 0;
+                                }
+                            }
                         }
                     } else {
                         self.network_refresh_at = None;
+                        #[cfg(all(target_os = "macos", not(test)))]
+                        {
+                            self.network_offline_deferrals = 0;
+                        }
                     }
                     if let Some(live)=&self.live && live.routes.receiver_count()==0{
                         live.routes.send_if_modified(|routes|{routes.clear();false});
@@ -1728,7 +1745,7 @@ impl Service {
                     let Some((action,ticket)) = command else { break };
                     if !matches!(action, Action::View(_) | Action::ViewRoutes | Action::Refresh
                         | Action::Read(_) | Action::RuleOverrides { .. } | Action::ConnectionRules { .. } | Action::Probe(_) | Action::ProxyStates(_) | Action::SelectProxy(..)
-                        | Action::Unfix(_) | Action::Delay(_, _)
+                        | Action::Unfix(_) | Action::Delay { .. }
                         | Action::ProfileNodes(..))
                     {
                         self.barrier = Some((action,ticket));
@@ -2703,15 +2720,30 @@ impl Service {
         Ok(())
     }
 
-    async fn handle_network_change(&mut self) {
+    async fn handle_network_change(&mut self) -> bool {
         if !self.listening() {
-            return;
+            return false;
+        }
+        #[cfg(all(target_os = "macos", not(test)))]
+        {
+            const MAX_OFFLINE_DEFERRALS: u8 = 2;
+            let has_interface = tokio::task::spawn_blocking(super::network::primary_interface)
+                .await
+                .ok()
+                .flatten()
+                .is_some();
+            if !has_interface && self.network_offline_deferrals < MAX_OFFLINE_DEFERRALS {
+                self.network_offline_deferrals += 1;
+                self.network_refresh_at =
+                    Some(tokio::time::Instant::now() + Duration::from_secs(2));
+                return false;
+            }
         }
         let Ok(api) = self.api() else {
-            return;
+            return false;
         };
         let Ok(rpc) = api.ipc() else {
-            return;
+            return false;
         };
         if rpc.supports("network.update") {
             let _ = rpc
@@ -2719,7 +2751,12 @@ impl Service {
                 .await;
             self.reset_purity().await;
             self.emit(Event::InvalidateProbes).await;
+            if self.page == Some(Page::Proxies) {
+                let _ = self.refresh().await;
+            }
+            return true;
         }
+        false
     }
 
     #[cfg(target_os = "macos")]
@@ -3788,7 +3825,11 @@ impl Service {
             SelectProxy(group, name) => self.select_proxy(&group, &name).await?,
             Unfix(group) => self.select_proxy(&group, "").await?,
             ProfileNodes(serial, id, names) => self.profile_nodes(serial, id, names).await,
-            Delay(serial, names) => self.delay(serial, names)?,
+            Delay {
+                serial,
+                names,
+                group,
+            } => self.delay(serial, names, group)?,
             Purity { names, force } => self.start_purity(names, force).await?,
             CancelPurity => {
                 self.cancel_purity();
@@ -3986,34 +4027,27 @@ impl Service {
         Ok(())
     }
 
-    fn delay(&mut self, serial: u64, names: Vec<String>) -> Result<()> {
+    fn delay(&mut self, serial: u64, names: Vec<String>, group: Option<String>) -> Result<()> {
         let api = self.api()?.clone();
         if let Some(task) = self.delay.take() {
             task.abort()
         }
         let tx = self.events.clone();
-        let (url, ms) = self.delay_settings();
+        let (default_url, ms) = self.delay_settings();
+        let watch_proxies = self.proxy_watch.as_ref().map(|w| Arc::clone(&w.current));
         self.delay = Some(tokio::spawn(async move {
-            if let Some(rpc) = api.rpc.as_ref().filter(|r| r.supports("delay.run")) {
-                if !names.is_empty() {
-                    let mut pending = names.iter().cloned().collect::<HashSet<_>>();
-                    let _ = run_delays(rpc, &names, &url, ms, &mut pending, &tx, |name, ms| {
-                        Event::Delay(serial, name, ms)
-                    })
-                    .await;
+            if !names.is_empty() {
+                let fetched = if watch_proxies.is_none() && group.is_some() {
+                    api.topology().await.ok()
+                } else {
+                    None
+                };
+                let topology = watch_proxies.as_deref().or(fetched.as_ref());
+                let plan = resolve_delay_plan(topology, group.as_deref(), &names, &default_url);
+                if !plan.warmup_members.is_empty() {
+                    dispatch_delays(&api, &plan.warmup_members, &plan.url, ms, serial, &tx).await;
                 }
-            } else {
-                stream::iter(names)
-                    .for_each_concurrent(DELAY_CONCURRENCY, |name| {
-                        let tx = tx.clone();
-                        let api = &api;
-                        let url = &url;
-                        async move {
-                            let result = api.test_delay(&name, url, ms).await.unwrap_or_default();
-                            let _ = tx.send(Event::Delay(serial, name, result)).await;
-                        }
-                    })
-                    .await;
+                dispatch_delays(&api, &names, &plan.url, ms, serial, &tx).await;
             }
             let _ = tx.send(Event::DelaysDone(serial)).await;
         }));
@@ -4569,6 +4603,80 @@ fn hydrate_purity_store(cache: &NodeProbeCache, profile_id: &str, store: &mut pu
 const DEFAULT_DELAY_TEST_URL: &str = "https://www.gstatic.com/generate_204";
 const DEFAULT_DELAY_TEST_TIMEOUT: u64 = 8000;
 const DELAY_CONCURRENCY: usize = 32;
+
+#[derive(Debug, PartialEq, Eq)]
+struct DelayPlan {
+    warmup_members: Vec<String>,
+    url: String,
+}
+
+fn resolve_delay_plan(
+    proxies: Option<&Proxies>,
+    group: Option<&str>,
+    names: &[String],
+    default_url: &str,
+) -> DelayPlan {
+    if names.len() == 1
+        && let Some(target) = names.first()
+        && let Some(proxy) = proxies.and_then(|p| p.proxies.get(target))
+        && proxy.is_auto_group()
+        && !proxy.all.is_empty()
+    {
+        let mut seen = HashSet::new();
+        let warmup_members = proxy
+            .all
+            .iter()
+            .filter(|member| {
+                member.as_str() != target.as_str()
+                    && !is_internal_probe_group(member)
+                    && seen.insert(member.as_str())
+            })
+            .cloned()
+            .collect();
+        return DelayPlan {
+            warmup_members,
+            url: proxy.effective_test_url(default_url).to_owned(),
+        };
+    }
+    let url = group
+        .and_then(|g| proxies?.proxies.get(g))
+        .map_or(default_url, |proxy| proxy.effective_test_url(default_url))
+        .to_owned();
+    DelayPlan {
+        warmup_members: Vec::new(),
+        url,
+    }
+}
+
+async fn dispatch_delays(
+    api: &Api,
+    names: &[String],
+    url: &str,
+    ms: u64,
+    serial: u64,
+    tx: &mpsc::Sender<Event>,
+) {
+    if names.is_empty() {
+        return;
+    }
+    if let Some(rpc) = api.rpc.as_ref().filter(|r| r.supports("delay.run")) {
+        let mut pending = names.iter().cloned().collect::<HashSet<_>>();
+        let _ = run_delays(rpc, names, url, ms, &mut pending, tx, |name, ms| {
+            Event::Delay(serial, name, ms)
+        })
+        .await;
+    } else {
+        stream::iter(names.iter().cloned())
+            .for_each_concurrent(DELAY_CONCURRENCY, |name| {
+                let tx = tx.clone();
+                async move {
+                    let result = api.test_delay(&name, url, ms).await.unwrap_or_default();
+                    let _ = tx.send(Event::Delay(serial, name, result)).await;
+                }
+            })
+            .await;
+    }
+}
 
 async fn run_delays(
     rpc: &super::process::rpc::Rpc,
@@ -5679,7 +5787,14 @@ mod tests {
                         Event::Proxies(groups) => assert_eq!(groups.proxies["Local"].now, "REJECT"),
                         Event::Completed(2, Ok(())) => {
                             client.dispatch(Action::Tun(false), Some(3))?;
-                            client.dispatch(Action::Delay(1, vec![]), Some(4))?;
+                            client.dispatch(
+                                Action::Delay {
+                                    serial: 1,
+                                    names: vec![],
+                                    group: None,
+                                },
+                                Some(4),
+                            )?;
                             let _room = client.actions.reserve_many(7).await?;
                             return Ok(());
                         }
@@ -5697,7 +5812,7 @@ mod tests {
         ));
         assert!(matches!(
             s.actions.try_recv(),
-            Ok((Action::Delay(1, _), Some(4)))
+            Ok((Action::Delay { serial: 1, .. }, Some(4)))
         ));
         assert!(!s.views.has_changed()?);
         let revision = s.revision;
@@ -6269,5 +6384,100 @@ rules:
 
         let none = json!({"rules": ["DOMAIN,example.com,DIRECT"]});
         assert_eq!(match_rule_target(&none), None);
+    }
+
+    #[test]
+    fn delay_plan_uses_group_test_url_and_warms_up_single_auto_group_target() {
+        let proxies: Proxies = serde_json::from_value(json!({"proxies": {
+            "Select": {
+                "type": "Selector",
+                "all": ["Auto", "HK-01", "JP-01"],
+                "now": "Auto",
+                "testUrl": "http://provider.example/health"
+            },
+            "Auto": {
+                "type": "URLTest",
+                "all": ["Dead", "HK-01", "HK-01", "__club_probe_slot_0", "JP-01"],
+                "now": "Dead",
+                "testUrl": "http://cp.cloudflare.com/generate_204"
+            },
+            "FallbackDefault": {
+                "type": "Fallback",
+                "all": ["HK-01"],
+                "now": "HK-01",
+                "testUrl": ""
+            },
+            "Dead": {"type": "Shadowsocks"},
+            "HK-01": {"type": "Shadowsocks"},
+            "JP-01": {"type": "Shadowsocks"}
+        }}))
+        .unwrap();
+        let default_url = "https://www.gstatic.com/generate_204";
+
+        // Group batch test on Auto uses Auto's custom testUrl without warmup expansion.
+        assert_eq!(
+            resolve_delay_plan(
+                Some(&proxies),
+                Some("Auto"),
+                &["Dead".into(), "HK-01".into()],
+                default_url
+            ),
+            DelayPlan {
+                warmup_members: vec![],
+                url: "http://cp.cloudflare.com/generate_204".into(),
+            }
+        );
+
+        // Single leaf test inside Auto also uses Auto's custom testUrl.
+        assert_eq!(
+            resolve_delay_plan(Some(&proxies), Some("Auto"), &["HK-01".into()], default_url),
+            DelayPlan {
+                warmup_members: vec![],
+                url: "http://cp.cloudflare.com/generate_204".into(),
+            }
+        );
+
+        // Batch test on Selector uses global default_url and does NOT recursively fan out Auto.
+        assert_eq!(
+            resolve_delay_plan(
+                Some(&proxies),
+                Some("Select"),
+                &["Auto".into(), "HK-01".into()],
+                default_url
+            ),
+            DelayPlan {
+                warmup_members: vec![],
+                url: default_url.into(),
+            }
+        );
+
+        // Single test targeting nested Auto card inside Select warms up Auto's unique non-internal
+        // members using Auto's testUrl before measuring Auto itself.
+        assert_eq!(
+            resolve_delay_plan(
+                Some(&proxies),
+                Some("Select"),
+                &["Auto".into()],
+                default_url
+            ),
+            DelayPlan {
+                warmup_members: vec!["Dead".into(), "HK-01".into(), "JP-01".into()],
+                url: "http://cp.cloudflare.com/generate_204".into(),
+            }
+        );
+
+        // Auto group with empty testUrl falls back to global default_url.
+        assert_eq!(
+            resolve_delay_plan(
+                Some(&proxies),
+                Some("FallbackDefault"),
+                &["HK-01".into()],
+                default_url
+            ),
+            DelayPlan {
+                warmup_members: vec![],
+                url: default_url.into(),
+            }
+        );
     }
 }

@@ -321,8 +321,14 @@ pub enum Action {
     Refresh,
     Read(Document),
     ExportOverride(String, PathBuf),
-    RuleOverrides { profile: String, global: bool },
-    ConnectionRules { profile: String, connection: String },
+    RuleOverrides {
+        profile: String,
+        global: bool,
+    },
+    ConnectionRules {
+        profile: String,
+        connection: String,
+    },
     MeshTargets,
     BrowseLocal(String, local::Section),
     EditLocal(local::Target, local::Operation),
@@ -331,8 +337,16 @@ pub enum Action {
     SelectProxy(String, String),
     Unfix(String),
     ProfileNodes(u64, String, Vec<String>),
-    Delay(u64, Vec<String>),
-    Purity { names: Vec<String>, force: bool },
+    Delay {
+        serial: u64,
+        names: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
+    },
+    Purity {
+        names: Vec<String>,
+        force: bool,
+    },
     CancelPurity,
     ClearPurityCache,
     Close(Option<String>),

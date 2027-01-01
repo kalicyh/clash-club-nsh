@@ -14,15 +14,41 @@ use std::{
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct DelayProgress {
     pub pending: HashSet<String>,
+    keep_visible: HashSet<String>,
+    pub group: Option<String>,
     batch: bool,
 }
 
 impl DelayProgress {
     pub fn new(names: &[String]) -> Self {
+        let pending: HashSet<String> = names.iter().cloned().collect();
         Self {
-            pending: names.iter().cloned().collect(),
+            keep_visible: pending.clone(),
+            pending,
+            group: None,
             batch: names.len() > 1,
         }
+    }
+
+    pub fn for_group(
+        group: Option<String>,
+        names: &[String],
+        keep_visible: HashSet<String>,
+    ) -> Self {
+        Self {
+            pending: names.iter().cloned().collect(),
+            keep_visible,
+            group,
+            batch: names.len() > 1,
+        }
+    }
+
+    pub fn keeps_visible(&self, name: &str) -> bool {
+        self.pending.contains(name) && self.keep_visible.contains(name)
+    }
+
+    pub fn testing_group(&self, group: &str) -> bool {
+        !self.pending.is_empty() && self.group.as_deref() == Some(group)
     }
 
     pub fn sort_key(&self, name: &str, delay: Option<u32>) -> u32 {
@@ -164,6 +190,7 @@ pub(crate) struct State {
     pub(super) probes: Signal<themes::Results>,
     pub(super) preview: library::Preview,
     pub delays: Signal<HashMap<String, u32>>,
+    pub(super) delay_epoch: Signal<u64>,
     pub(super) purity: purity::Controls,
     pub expanded: Signal<Option<BTreeSet<String>>>,
     pub show_hidden: Signal<bool>,
@@ -261,6 +288,7 @@ impl State {
             probes: signal(themes::Results::default()),
             preview: library::Preview::new(),
             delays: signal(HashMap::new()),
+            delay_epoch: signal(0),
             purity: purity::Controls::new(),
             expanded: signal(None),
             show_hidden: signal(false),
@@ -575,6 +603,8 @@ impl State {
             Page::Overview => {
                 self.route_selection.set(None);
                 self.routes.set(None);
+                self.delays.set(HashMap::new());
+                self.delay_epoch.set(0);
                 self.probes.update(|v| v.pause());
             }
             Page::Connections => self.connections.set(Arc::default()),
@@ -583,7 +613,11 @@ impl State {
                 self.feedback.cleared.replace(VecDeque::new());
                 self.feedback.can_restore_logs.set(false);
             }
-            Page::Proxies => self.groups.set(Arc::default()),
+            Page::Proxies => {
+                self.groups.set(Arc::default());
+                self.delays.set(HashMap::new());
+                self.delay_epoch.set(0);
+            }
             Page::Providers => self.providers.set(Arc::default()),
             Page::Traffic => self.report.set(Arc::default()),
             _ => {}
@@ -596,21 +630,59 @@ impl State {
         self.testing.set(false);
     }
 
-    pub(super) fn test_delays(self, names: Vec<String>) {
+    pub(super) fn test_node_delay(self, group: Option<String>, name: String) {
+        let keep_visible = HashSet::from([name.clone()]);
+        self.dispatch_delay(vec![name], group, keep_visible);
+    }
+
+    pub(super) fn test_group_delays(
+        self,
+        group: String,
+        names: Vec<String>,
+        keep_visible: HashSet<String>,
+    ) {
+        self.dispatch_delay(names, Some(group), keep_visible);
+    }
+
+    fn dispatch_delay(
+        self,
+        names: Vec<String>,
+        group: Option<String>,
+        keep_visible: HashSet<String>,
+    ) {
         let serial = self.delay_serial.get_untracked().wrapping_add(1);
         self.delay_serial.set(serial);
-        self.send(Action::Delay(serial, names));
+        let progress = DelayProgress::for_group(group.clone(), &names, keep_visible);
+        self.send_with_delay_progress(
+            Action::Delay {
+                serial,
+                names,
+                group,
+            },
+            Some((serial, progress)),
+        );
     }
 
     pub fn send(self, action: Action) {
+        let testing = match &action {
+            Action::Delay {
+                serial,
+                names,
+                group,
+            } => Some((
+                *serial,
+                DelayProgress::for_group(group.clone(), names, names.iter().cloned().collect()),
+            )),
+            _ => None,
+        };
+        self.send_with_delay_progress(action, testing);
+    }
+
+    fn send_with_delay_progress(self, action: Action, testing: Option<(u64, DelayProgress)>) {
         if self.quitting.get_untracked() {
             return;
         }
         if let Some(c) = self.service_link() {
-            let testing = match &action {
-                Action::Delay(serial, names) => Some((*serial, DelayProgress::new(names))),
-                _ => None,
-            };
             let intent = feedback::Intent::from_action(self, &action);
             if let Some(next) = &intent
                 && self.feedback.duplicate(next)
@@ -963,6 +1035,7 @@ impl State {
                     self.route_selection.set(None);
                     self.routes.set(None);
                     self.delays.set(HashMap::new());
+                    self.delay_epoch.set(0);
                     // A preview stays readable until the first live snapshot.
                     if profile_changed || !self.groups.with_untracked(|g| g.is_preview()) {
                         self.groups.set(Arc::default());
@@ -1158,7 +1231,12 @@ impl State {
                     untracked(|| self.check_services(false));
                 }
             }
-            Event::InvalidateProbes => self.probes.set(themes::Results::default()),
+            Event::InvalidateProbes => {
+                self.probes.set(themes::Results::default());
+                if self.page.get_untracked() == Page::Overview {
+                    self.delays.set(HashMap::new());
+                }
+            }
             Event::Routes(routes, selection) => {
                 if self.running() && self.needs_routes() {
                     self.routes.set(routes);
@@ -1196,7 +1274,12 @@ impl State {
             }
             Event::FilterGroups(snapshot) => self.filter_groups.set(snapshot),
             Event::Proxies(groups) => {
-                if self
+                if groups.snapshot_epoch != 0
+                    && self.delay_epoch.get_untracked() != groups.snapshot_epoch
+                {
+                    self.delay_epoch.set(groups.snapshot_epoch);
+                    self.delays.set(HashMap::new());
+                } else if self
                     .delays
                     .with_untracked(|d| d.keys().any(|n| !groups.proxies.contains_key(n)))
                 {

@@ -94,6 +94,13 @@ impl Controls {
         }
     }
 
+    pub fn filter_targets(self, nodes: &mut Vec<String>) {
+        if self.filter.get_untracked() {
+            self.cache
+                .with_untracked(|data| data.arrange(nodes, true, false));
+        }
+    }
+
     pub fn has_entries(self) -> bool {
         self.cache.with(|data| !data.entries.is_empty())
     }

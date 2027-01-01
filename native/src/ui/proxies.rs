@@ -2,10 +2,10 @@
 //! Keep expansion keyed by group name so updates and sorting preserve it.
 use super::*;
 use crate::{
-    engine::api::Proxies,
+    engine::api::{Proxies, Proxy},
     themes::{NodeField, NodeRow},
 };
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 const CHECK: &str = "M4 12l5 5L20 6";
 const TUNE: &str = "M3 7h5M12 7h9M3 17h10M17 17h4M8 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0M13 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0";
@@ -201,10 +201,14 @@ fn delay(proxies: &Proxies, results: &HashMap<String, u32>, name: &str) -> Optio
     results
         .get(name)
         .copied()
-        .or_else(|| proxies.proxies.get(name)?.history.last().map(|v| v.delay))
+        .or_else(|| proxies.proxies.get(name)?.last_delay())
 }
 
-fn members(
+/// Pure display projection for a group's visible cards.
+/// Never hides the currently selected (`now`) or pinned (`fixed`) member due to
+/// `hideUnavailableProxies`, and keeps nested proxy groups plus already-visible
+/// cards being re-tested in place.
+fn visible_members(
     proxies: &Proxies,
     group: &str,
     filter: &str,
@@ -223,11 +227,9 @@ fn members(
         .filter(|name| q.is_empty() || name.to_lowercase().contains(&q))
         .filter(|name| {
             !hide
-                || testing.pending.contains(*name)
-                || proxies
-                    .proxies
-                    .get(*name)
-                    .is_some_and(|p| !p.all.is_empty())
+                || value.is_active_member(name)
+                || testing.keeps_visible(name)
+                || proxies.proxies.get(*name).is_some_and(Proxy::is_group)
                 || delay(proxies, results, name) != Some(0)
         })
         .cloned()
@@ -242,11 +244,27 @@ fn members(
     list
 }
 
+/// Pure domain query for group delay testing.
+/// Respects explicit search filters, but never drops nodes hidden by
+/// `hideUnavailableProxies` so timed-out nodes and auto groups can always recover.
+fn group_test_targets(proxies: &Proxies, group: &str, filter: &str) -> Vec<String> {
+    let Some(value) = proxies.proxies.get(group) else {
+        return vec![];
+    };
+    let q = filter.trim().to_lowercase();
+    value
+        .all
+        .iter()
+        .filter(|name| q.is_empty() || name.to_lowercase().contains(&q))
+        .cloned()
+        .collect()
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Line {
     Header(String),
     Cards(String, Vec<String>),
-    NoMatches(String, bool),
+    NoMatches(String, Option<usize>),
     Pending(String),
 }
 
@@ -323,11 +341,11 @@ impl Layout {
                 let mut nodes = if hide || order == "delay" {
                     s.testing_nodes.with(|testing| {
                         s.delays.with(|results| {
-                            members(&model, &group, &query, order, hide, results, testing)
+                            visible_members(&model, &group, &query, order, hide, results, testing)
                         })
                     })
                 } else {
-                    members(
+                    visible_members(
                         &model,
                         &group,
                         &query,
@@ -351,10 +369,10 @@ impl Layout {
                 {
                     rows.push(Line::Pending(group.clone()));
                 } else if nodes.is_empty() {
-                    rows.push(Line::NoMatches(
-                        group.clone(),
-                        hide && !s.purity.filter.get() && query.trim().is_empty(),
-                    ));
+                    let hidden_total = (hide && !s.purity.filter.get() && query.trim().is_empty())
+                        .then(|| model.proxies.get(&group).map_or(0, |p| p.all.len()))
+                        .filter(|&total| total > 0);
+                    rows.push(Line::NoMatches(group.clone(), hidden_total));
                 }
                 for chunk in nodes.chunks(columns.get()) {
                     rows.push(Line::Cards(group.clone(), chunk.to_vec()));
@@ -432,21 +450,47 @@ impl Layout {
             s.notify("当前节点不可见，请检查代理组和筛选条件")
         }
     }
+    fn group_query_untracked(self, group: &str) -> String {
+        let s = self.state;
+        let global = s.filter.with_untracked(|q| q.trim().to_lowercase());
+        if !global.is_empty() {
+            if group.to_lowercase().contains(&global) {
+                String::new()
+            } else {
+                global
+            }
+        } else if !s.find_nodes.get_untracked() && self.search.with_untracked(|q| q == group) {
+            self.local_query.get_untracked()
+        } else {
+            String::new()
+        }
+    }
     fn test(self, group: &str) {
         let s = self.state;
-        self.expand(group);
-        let targets = self.rows.with_untracked(|lines| {
-            lines
-                .iter()
-                .filter_map(|row| match row {
-                    Line::Cards(g, nodes) if g == group => Some(nodes.iter().cloned()),
-                    _ => None,
-                })
-                .flatten()
-                .collect::<Vec<_>>()
+        let query = self.group_query_untracked(group);
+        let hide = s.status.with_untracked(|st| {
+            st.as_ref()
+                .is_none_or(|st| hide_unavailable(&st.config.app))
         });
+        let (mut targets, mut currently_visible) = s.groups.with_untracked(|model| {
+            let targets = group_test_targets(model, group, &query);
+            let visible = s.testing_nodes.with_untracked(|testing| {
+                s.delays.with_untracked(|results| {
+                    visible_members(model, group, &query, "default", hide, results, testing)
+                })
+            });
+            (targets, visible)
+        });
+        s.purity.filter_targets(&mut targets);
+        s.purity.filter_targets(&mut currently_visible);
+        self.expand(group);
         if !targets.is_empty() {
-            s.test_delays(targets)
+            let target_set: HashSet<&str> = targets.iter().map(String::as_str).collect();
+            let keep_visible = currently_visible
+                .into_iter()
+                .filter(|name| target_set.contains(name.as_str()))
+                .collect();
+            s.test_group_delays(group.to_owned(), targets, keep_visible);
         }
     }
 }
@@ -671,14 +715,22 @@ fn header(layout: Layout, name: String, live: bool) -> View {
             muted(),
             move || layout.locate(&locate),
         ))
-        .child(
-            icon_button(format!("组测速 {test}"), TEST_ICON, muted(), move || {
-                layout.test(&test)
-            })
-            .accessibility_description(format!(
-                "测速「{test_visible}」中当前可见的节点（受搜索与隐藏筛选影响）"
-            )),
-        )
+        .child({
+            let testing_group = test.clone();
+            let test_busy = computed(move || {
+                s.testing_nodes
+                    .with(|nodes| nodes.testing_group(&testing_group))
+            });
+            icon_control(format!("组测速 {test}"), move || layout.test(&test))
+                .accessibility_description(format!(
+                    "测速「{test_visible}」中的节点（包含已隐藏的不可用节点）"
+                ))
+                .child(when(move || test_busy.get(), || spinner(false)))
+                .child(when(
+                    move || !test_busy.get(),
+                    || icon(TEST_ICON, 16., muted()).transition_colors(),
+                ))
+        })
 }
 
 fn node(
@@ -893,9 +945,10 @@ fn node(
     } else {
         card
     };
+    let test_group = group.to_owned();
     card.child(
         control(format!("测速 {group} · {name}"), move || {
-            s.test_delays(vec![name.clone()]);
+            s.test_node_delay(Some(test_group.clone()), name.clone());
         })
         .absolute()
         .bottom(px(bottom))
@@ -968,25 +1021,33 @@ fn row_view(layout: Layout, line: Line, live: bool) -> View {
                 )
                 .children((0..gap).map(|_| spacer()))
         }
-        Line::NoMatches(_, hidden) => row()
-            .h(px(39.))
-            .px(px(10.))
-            .child(secondary(if hidden {
-                "此组的节点均已隐藏。"
-            } else {
-                "组内没有匹配的节点。"
-            }))
-            .child(if hidden {
-                button("显示不可用节点", move || {
+        Line::NoMatches(group, hidden_total) => {
+            let mut empty_row = row().h(px(39.)).px(px(10.)).gap(px(8.)).child(secondary(
+                if hidden_total.is_some() {
+                    "此组的节点均已隐藏。"
+                } else {
+                    "组内没有匹配的节点。"
+                },
+            ));
+            if let Some(total) = hidden_total {
+                if live {
+                    let test_group = group.clone();
+                    empty_row = empty_row.child(button(
+                        format!("测速全部 {total} 个节点"),
+                        move || layout.test(&test_group),
+                    ));
+                }
+                empty_row.child(button("显示不可用节点", move || {
                     s.change(Change::Settings(json!({"hideUnavailableProxies":false})))
-                })
+                }))
             } else {
-                button("清除筛选", move || {
+                empty_row.child(button("清除筛选", move || {
                     layout.close_search();
                     s.filter.set(String::new());
                     s.purity.filter.set(false);
-                })
-            }),
+                }))
+            }
+        }
     }
 }
 
@@ -1269,7 +1330,7 @@ mod tests {
         .unwrap();
         let mut results = HashMap::new();
         assert_eq!(
-            members(
+            visible_members(
                 &proxies,
                 "Group",
                 "",
@@ -1283,7 +1344,7 @@ mod tests {
         results.insert("Taipei".to_string(), 31);
         results.insert("Tokyo".to_string(), 0);
         assert_eq!(
-            members(
+            visible_members(
                 &proxies,
                 "Group",
                 "",
@@ -1295,7 +1356,7 @@ mod tests {
             ["Taipei", "Paris", "Backup", "alpha"]
         );
         assert_eq!(
-            members(
+            visible_members(
                 &proxies,
                 "Group",
                 " T ",
@@ -1307,7 +1368,7 @@ mod tests {
             ["Tokyo", "Taipei"]
         );
         assert_eq!(
-            members(
+            visible_members(
                 &proxies,
                 "Group",
                 "",
@@ -1331,5 +1392,75 @@ mod tests {
         assert!(hide_unavailable(&json!({})));
         assert!(hide_unavailable(&json!({"hideUnavailableProxies": null})));
         assert!(!hide_unavailable(&json!({"hideUnavailableProxies": false})));
+    }
+
+    #[test]
+    fn active_selected_and_pinned_nodes_stay_visible_and_group_test_includes_hidden_nodes() {
+        let proxies: Proxies = serde_json::from_value(json!({"proxies":{
+            "Auto": {
+                "type": "URLTest",
+                "now": "SelectedDead",
+                "fixed": "PinnedDead",
+                "all": ["SelectedDead", "PinnedDead", "HiddenDead", "AliveFast"]
+            },
+            "SelectedDead": {"history": [{"delay": 0}]},
+            "PinnedDead": {"history": [{"delay": 0}]},
+            "HiddenDead": {"history": [{"delay": 0}]},
+            "AliveFast": {"history": [{"delay": 28}]}
+        }}))
+        .unwrap();
+        let mut results = HashMap::new();
+
+        // Active (now + fixed) stay visible even when hideUnavailableProxies is on and delay == 0;
+        // non-selected dead nodes are hidden.
+        assert_eq!(
+            visible_members(
+                &proxies,
+                "Auto",
+                "",
+                "delay",
+                true,
+                &results,
+                &Default::default()
+            ),
+            ["AliveFast", "SelectedDead", "PinnedDead"]
+        );
+
+        // Domain test targets include hidden unavailable nodes so group delay test can recover them,
+        // while still honoring explicit search queries.
+        assert_eq!(
+            group_test_targets(&proxies, "Auto", ""),
+            ["SelectedDead", "PinnedDead", "HiddenDead", "AliveFast"]
+        );
+        assert_eq!(
+            group_test_targets(&proxies, "Auto", "dead"),
+            ["SelectedDead", "PinnedDead", "HiddenDead"]
+        );
+
+        // During silent batch re-test: HiddenDead stays hidden while pending (no dead-card flash),
+        // then appears immediately once it recovers with a positive latency.
+        let keep_visible = HashSet::from([
+            "AliveFast".to_string(),
+            "SelectedDead".to_string(),
+            "PinnedDead".to_string(),
+        ]);
+        let mut progress = state::DelayProgress::for_group(
+            Some("Auto".into()),
+            &group_test_targets(&proxies, "Auto", ""),
+            keep_visible,
+        );
+        assert!(progress.testing_group("Auto"));
+        assert!(!progress.keeps_visible("HiddenDead"));
+        assert_eq!(
+            visible_members(&proxies, "Auto", "", "delay", true, &results, &progress),
+            ["SelectedDead", "PinnedDead", "AliveFast"]
+        );
+
+        progress.pending.remove("HiddenDead");
+        results.insert("HiddenDead".to_string(), 19);
+        assert_eq!(
+            visible_members(&proxies, "Auto", "", "delay", true, &results, &progress),
+            ["HiddenDead", "SelectedDead", "PinnedDead", "AliveFast"]
+        );
     }
 }

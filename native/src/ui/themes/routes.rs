@@ -155,8 +155,9 @@ fn route(s: State, group: &str, name: &str, current: Memo<String>, busy: Memo<bo
             .font_weight(FontWeight::SEMIBOLD)
             .text_size(|| scaled(0.016, 16., 25.)),
     );
+    let speed_group = group.to_owned();
     let speed = control(format!("测速 {group} · {name}"), move || {
-        s.test_delays(vec![test.clone()])
+        s.test_node_delay(Some(speed_group.clone()), test.clone())
     })
     .h_full()
     .px(px(10.))

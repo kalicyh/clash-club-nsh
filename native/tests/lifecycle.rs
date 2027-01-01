@@ -277,7 +277,11 @@ async fn lifecycle() -> Result<()> {
             }
         }
     }
-    client.send(Action::Delay(1, vec!["B".into()]))?;
+    client.send(Action::Delay {
+        serial: 1,
+        names: vec!["B".into()],
+        group: None,
+    })?;
     loop {
         match timeout(Duration::from_secs(5), rx.recv()).await? {
             Some(Event::Delay(1, node, ms)) => {

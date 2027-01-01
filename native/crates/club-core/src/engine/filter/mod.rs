@@ -1479,7 +1479,18 @@ pub fn apply_dynamic_filter_groups(
                 group_obj.insert("filter".into(), json!(filter));
             }
             if final_static.is_empty() {
-                group_obj.insert("empty-fallback".into(), json!("DIRECT"));
+                let fallback_proxy = match &rule.empty_fallback {
+                    EmptyFallbackPolicy::Target { name }
+                        if matches!(
+                            name.trim().to_ascii_uppercase().as_str(),
+                            "DIRECT" | "REJECT" | "REJECT-DROP" | "COMPATIBLE" | "PASS"
+                        ) =>
+                    {
+                        name.trim()
+                    }
+                    _ => "DIRECT",
+                };
+                group_obj.insert("empty-fallback".into(), json!(fallback_proxy));
             }
         }
         if rule.group_type.uses_health_test() {
@@ -2209,6 +2220,72 @@ mod tests {
         assert_eq!(find_proxies("Fallback"), vec!["JP-01"]);
         assert_eq!(find_proxies("AI 严选"), vec!["JP-01"]);
         assert_eq!(find_proxies("流媒体"), vec!["MESL"]);
+        Ok(())
+    }
+
+    #[test]
+    fn provider_only_dynamic_group_honors_builtin_empty_fallback_only() -> Result<()> {
+        let mut store = FilterGroupStore::default();
+        let mut r_reject = FilterGroupRule {
+            id: "prov-reject".into(),
+            name: "ProvReject".into(),
+            empty_fallback: EmptyFallbackPolicy::Target {
+                name: "REJECT".into(),
+            },
+            ..Default::default()
+        };
+        r_reject.require_not_google_cn = false;
+        let saved_reject = store.upsert(r_reject)?;
+
+        let mut r_group = FilterGroupRule {
+            id: "prov-group".into(),
+            name: "ProvGroup".into(),
+            empty_fallback: EmptyFallbackPolicy::Target {
+                name: "Proxy".into(),
+            },
+            ..Default::default()
+        };
+        r_group.require_not_google_cn = false;
+        let saved_group = store.upsert(r_group)?;
+
+        let mut states = FilterStateStore::default();
+        for id in [&saved_reject.id, &saved_group.id] {
+            states.set(
+                "p1",
+                id,
+                FilterGroupRuntimeState {
+                    matched_provider_nodes: BTreeMap::from([("AirA".into(), vec!["US-01".into()])]),
+                    ..Default::default()
+                },
+            );
+        }
+
+        let mut profile = json!({
+            "proxies": [],
+            "proxy-providers": {"AirA": {"type": "http", "url": "https://example.com/sub"}},
+            "proxy-groups": [{"name": "Proxy", "type": "select", "use": ["AirA"]}],
+            "rules": ["MATCH,Proxy"]
+        });
+
+        apply_dynamic_filter_groups(
+            &mut profile,
+            "p1",
+            &store,
+            &states,
+            &NodeProbeCache::default(),
+            None,
+        )?;
+        let groups = array(&profile, "proxy-groups");
+        let g_reject = groups
+            .iter()
+            .find(|g| string(g, "name") == "ProvReject")
+            .unwrap();
+        let g_group = groups
+            .iter()
+            .find(|g| string(g, "name") == "ProvGroup")
+            .unwrap();
+        assert_eq!(g_reject["empty-fallback"], json!("REJECT"));
+        assert_eq!(g_group["empty-fallback"], json!("DIRECT"));
         Ok(())
     }
 }

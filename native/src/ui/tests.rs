@@ -2832,7 +2832,11 @@ fn RouteFixture() -> impl IntoElement {
                         Ok(())
                     }
                 }
-                Action::Delay(serial, names) if names == ["Example B"] => {
+                Action::Delay {
+                    serial,
+                    names,
+                    group,
+                } if names == ["Example B"] && group.as_deref() == Some("Test group") => {
                     s.receive(Event::Delay(serial, names[0].clone(), 21));
                     s.receive(Event::DelaysDone(serial));
                     Ok(())
@@ -6709,5 +6713,142 @@ fn filtered_logs_show_true_bulk_scope_and_explicit_confirm_verbs_never_fall_back
     app.wait_for("label:覆写插件")?;
     app.press("label:节点插件")?;
     app.wait_for("label:脚本接口格式参考")?;
+    Ok(())
+}
+
+#[test]
+fn hidden_unavailable_nodes_keep_selected_visible_and_recover_via_group_test_and_epoch_reset()
+-> Result<(), String> {
+    #[component]
+    fn RecoveryFixture() -> impl IntoElement {
+        let s = running_state();
+        let (client, mut actions) = crate::engine::service::Client::capture();
+        s.client.replace(Some(client));
+        let handle = spawn(async move {
+            while let Some((action, ticket)) = actions.recv().await {
+                if let Action::Delay { names, group, .. } = &action {
+                    s.receive(Event::Notice(format!(
+                        "延迟请求 {} => {}",
+                        group.as_deref().unwrap_or(""),
+                        names.join(",")
+                    )));
+                }
+                if let Some(ticket) = ticket {
+                    s.receive(Event::Completed(ticket, Ok(())));
+                }
+            }
+        });
+        cleanup(move || handle.cancel());
+
+        on_key("f5", move |_| {
+            let mut groups: Proxies = serde_json::from_value(json!({"proxies": {
+                "Test group": {
+                    "type": "Selector",
+                    "now": "Example A",
+                    "all": ["Example A", "Example B", "Example C"]
+                },
+                "Load group": {
+                    "type": "LoadBalance",
+                    "now": "",
+                    "all": ["Dead 1", "Dead 2"]
+                },
+                "Example A": {"type": "Shadowsocks", "alive": false, "history": [{"delay": 0}]},
+                "Example B": {"type": "Shadowsocks", "alive": true, "history": [{"delay": 43}]},
+                "Example C": {"type": "Shadowsocks", "alive": false, "history": [{"delay": 0}]},
+                "Dead 1": {"type": "Shadowsocks", "alive": false, "history": [{"delay": 0}]},
+                "Dead 2": {"type": "Shadowsocks", "alive": false, "history": [{"delay": 0}]}
+            }}))
+            .unwrap();
+            groups.snapshot_epoch = 1;
+            s.expanded.set(Some(["Test group".to_string()].into()));
+            s.receive(Event::Proxies(Arc::new(groups)));
+        });
+        on_key("f6", move |_| {
+            let serial = s.delay_serial.get_untracked();
+            s.receive(Event::Delay(serial, "Example C".into(), 19));
+            s.receive(Event::Delay(serial, "Example A".into(), 0));
+            s.receive(Event::Delay(serial, "Example B".into(), 43));
+            s.receive(Event::DelaysDone(serial));
+        });
+        on_key("f7", move |_| {
+            // Simulate a refresh / hot-reload snapshot (new epoch) where Concord reports
+            // Example A recovered to 35 ms; stale `0` in s.delays must be cleared.
+            let mut refreshed: Proxies = serde_json::from_value(json!({"proxies": {
+                "Test group": {
+                    "type": "Selector",
+                    "now": "Example A",
+                    "all": ["Example A", "Example B", "Example C"]
+                },
+                "Load group": {
+                    "type": "LoadBalance",
+                    "now": "",
+                    "all": ["Dead 1", "Dead 2"]
+                },
+                "Example A": {"type": "Shadowsocks", "alive": true, "history": [{"delay": 35}]},
+                "Example B": {"type": "Shadowsocks", "alive": true, "history": [{"delay": 43}]},
+                "Example C": {"type": "Shadowsocks", "alive": true, "history": [{"delay": 19}]},
+                "Dead 1": {"type": "Shadowsocks", "alive": false, "history": [{"delay": 0}]},
+                "Dead 2": {"type": "Shadowsocks", "alive": false, "history": [{"delay": 0}]}
+            }}))
+            .unwrap();
+            refreshed.snapshot_epoch = 2;
+            s.receive(Event::Proxies(Arc::new(refreshed)));
+        });
+
+        s.goto(Page::Proxies);
+        crate::window(s)
+    }
+
+    let mut app = fixture_on(
+        Root::of::<RecoveryFixture>(),
+        nsh_core::platform::Os::MacOs,
+        1120.,
+        740.,
+    );
+
+    app.wait_for("代理组与节点")?;
+    app.press_key("f5")?;
+
+    // Default hideUnavailableProxies = true:
+    // 1. Currently selected Example A (delay=0) MUST remain visible and locatable.
+    app.wait_for("label:选择 Test group · Example A")?;
+    app.wait_for("label:选择 Test group · Example B")?;
+    app.wait_for("超时")?;
+    assert!(
+        app.screen()
+            .layout("label:选择 Test group · Example C")?
+            .is_none(),
+        "non-selected timed-out node should stay hidden initially"
+    );
+    app.press("label:定位当前节点 Test group")?;
+    assert!(!app.shows("当前节点不可见，请检查代理组和筛选条件"));
+
+    // 2. Clicking 组测速 dispatches all group members (including hidden Example C) with group name,
+    //    keeps Example C silently hidden while pending, then reveals it once it recovers.
+    app.press("label:组测速 Test group")?;
+    app.wait_for("延迟请求 Test group => Example A,Example B,Example C")?;
+    app.wait_for("label:测速中")?;
+    assert!(
+        app.screen()
+            .layout("label:选择 Test group · Example C")?
+            .is_none(),
+        "hidden dead node should not flash into view before recovering"
+    );
+    app.press_key("f6")?;
+    app.wait_for_gone("label:测速中", Duration::from_secs(1))?;
+    app.wait_for("label:选择 Test group · Example C")?;
+    app.wait_for("19")?;
+
+    // 3. New snapshot_epoch clears stale `0` from s.delays so Example A displays fresh 35 ms.
+    app.press_key("f7")?;
+    app.wait_for("35")?;
+
+    // 4. All-hidden LoadBalance group exposes both bulk retest and show-unavailable actions.
+    app.press("label:展开 Load group")?;
+    app.wait_for("此组的节点均已隐藏。")?;
+    app.wait_for("label:测速全部 2 个节点")?;
+    app.wait_for("label:显示不可用节点")?;
+    app.press("label:测速全部 2 个节点")?;
+    app.wait_for("延迟请求 Load group => Dead 1,Dead 2")?;
     Ok(())
 }

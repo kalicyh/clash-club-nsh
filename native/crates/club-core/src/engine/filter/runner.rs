@@ -32,6 +32,15 @@ use tokio::sync::{mpsc, watch};
 
 const PREFILTER_CONCURRENCY: usize = 16;
 
+/// Computes the RPC delay timeout used during dynamic filter pre-filtering.
+/// Keeps a 5s floor so tight `max_delay_ms` thresholds do not cause Concord to
+/// mark alive-but-slower nodes as globally dead (`alive = false, delay = 0`).
+pub(crate) fn prefilter_delay_timeout_ms(max_delay_ms: Option<u32>) -> u64 {
+    max_delay_ms
+        .map(|ms| u64::from(ms).clamp(5_000, 15_000))
+        .unwrap_or(5_000)
+}
+
 /// Small scan-duration grace margin deducted from cache TTL / recheck windows
 /// during scheduled sweeps when the window is at least `interval_minutes` (and
 /// at least 5 minutes), preventing nodes probed near the end of the previous
@@ -269,27 +278,12 @@ pub struct FilterRunOutcome {
     pub membership_changed: bool,
 }
 
-fn is_group_kind(kind: &str) -> bool {
-    matches!(
-        kind.to_ascii_lowercase().as_str(),
-        "selector"
-            | "select"
-            | "smart"
-            | "urltest"
-            | "url-test"
-            | "fallback"
-            | "loadbalance"
-            | "load-balance"
-            | "relay"
-    )
-}
-
 fn is_leaf_proxy(name: &str, runtime_proxies: &Proxies) -> bool {
     if name.trim().is_empty() || is_reserved_outbound(name) || is_internal_probe_group(name) {
         return false;
     }
     match runtime_proxies.proxies.get(name) {
-        Some(proxy) => proxy.all.is_empty() && !is_group_kind(&proxy.kind),
+        Some(proxy) => !proxy.is_group(),
         None => false,
     }
 }
@@ -988,10 +982,7 @@ pub async fn run_filter_rule(
 
     let names: Vec<String> = active_candidates.iter().map(|c| c.name.clone()).collect();
     let test_url = rule.test_url.as_deref().unwrap_or(DEFAULT_TEST_URL);
-    let delay_timeout = rule
-        .max_delay_ms
-        .map(|ms| u64::from(ms).clamp(1_500, 10_000))
-        .unwrap_or(5_000);
+    let delay_timeout = prefilter_delay_timeout_ms(rule.max_delay_ms);
     let delays = if names.is_empty() {
         BTreeMap::new()
     } else {
@@ -2508,5 +2499,14 @@ mod tests {
                 state.reject_summary
             );
         }
+    }
+
+    #[test]
+    fn prefilter_delay_timeout_keeps_five_second_floor() {
+        assert_eq!(prefilter_delay_timeout_ms(None), 5_000);
+        assert_eq!(prefilter_delay_timeout_ms(Some(300)), 5_000);
+        assert_eq!(prefilter_delay_timeout_ms(Some(1_500)), 5_000);
+        assert_eq!(prefilter_delay_timeout_ms(Some(8_000)), 8_000);
+        assert_eq!(prefilter_delay_timeout_ms(Some(30_000)), 15_000);
     }
 }

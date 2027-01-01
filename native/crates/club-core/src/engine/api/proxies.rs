@@ -3,8 +3,21 @@ use crate::engine::process::rpc::{Rpc, Subscription};
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 use tokio::time::{Instant, timeout_at};
+
+static NEXT_SNAPSHOT_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+fn next_snapshot_epoch() -> u64 {
+    NEXT_SNAPSHOT_EPOCH.fetch_add(1, Ordering::Relaxed)
+}
 
 #[derive(Debug, Deserialize)]
 pub struct Selection {
@@ -126,7 +139,10 @@ impl ProxyWatch {
             None
         };
         let mut feed = rpc.subscribe("proxy.watch", json!({})).await?;
-        let mut current = Proxies::default();
+        let mut current = Proxies {
+            snapshot_epoch: next_snapshot_epoch(),
+            ..Proxies::default()
+        };
         current.merge(feed.snapshot.take(), None)?;
         let mut watch = Self {
             rpc: rpc.clone(),
@@ -377,6 +393,7 @@ impl Api {
 
     pub async fn proxies(&self) -> Result<Proxies> {
         let mut groups = self.topology().await?;
+        groups.snapshot_epoch = next_snapshot_epoch();
         States::read(self.ipc()?, json!({}))
             .await?
             .apply(&mut groups);
@@ -653,5 +670,124 @@ mod tests {
         );
         drop(watch);
         core.stop().await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires bundled Concord"]
+    async fn loopback_custom_url_auto_group_recovers_via_group_test_url_and_allocates_monotonic_epochs()
+    -> Result<()> {
+        use std::sync::atomic::AtomicBool;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let target_port = target.local_addr()?.port();
+        let target_task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = target.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf).await;
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                });
+            }
+        });
+
+        let enabled = Arc::new(AtomicBool::new(false));
+        let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let good_port = proxy_listener.local_addr()?.port();
+        let enabled_srv = Arc::clone(&enabled);
+        let proxy_task = tokio::spawn(async move {
+            while let Ok((mut client, _)) = proxy_listener.accept().await {
+                if !enabled_srv.load(Ordering::Acquire) {
+                    drop(client);
+                    continue;
+                }
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let Ok(n) = client.read(&mut buf).await else {
+                        return;
+                    };
+                    let head = String::from_utf8_lossy(&buf[..n]);
+                    let Some(first) = head.lines().next() else {
+                        return;
+                    };
+                    let mut parts = first.split_whitespace();
+                    if parts.next() == Some("CONNECT")
+                        && let Some(dest) = parts.next()
+                        && let Ok(mut remote) = tokio::net::TcpStream::connect(dest).await
+                        && client.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.is_ok()
+                    {
+                        let _ = tokio::io::copy_bidirectional(&mut client, &mut remote).await;
+                    }
+                });
+            }
+        });
+
+        let dead_port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+            listener.local_addr()?.port()
+        };
+        let group_url = format!("http://127.0.0.1:{target_port}/custom-group-check");
+        let dir = tempfile::tempdir()?;
+        let (core, _) = start(
+            dir.path(),
+            json!({
+                "proxies": [
+                    {"name": "Dead", "type": "http", "server": "127.0.0.1", "port": dead_port},
+                    {"name": "Good", "type": "http", "server": "127.0.0.1", "port": good_port}
+                ],
+                "proxy-groups": [
+                    {"name": "UrlT", "type": "url-test", "proxies": ["Dead", "Good"], "url": group_url, "interval": 3600, "lazy": false},
+                    {"name": "Fall", "type": "fallback", "proxies": ["Dead", "Good"], "url": group_url, "interval": 3600, "lazy": false}
+                ],
+                "rules": ["MATCH,UrlT"]
+            }),
+        )
+        .await?;
+
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let rpc = core.api.ipc()?;
+        let watch1 = ProxyWatch::open(rpc, None, None).await?;
+        let epoch1 = watch1.current.snapshot_epoch;
+        assert!(epoch1 > 0);
+        assert_eq!(watch1.current.proxies["UrlT"].test_url, group_url);
+        assert_eq!(watch1.current.proxies["UrlT"].now, "Dead");
+        assert_eq!(watch1.current.proxies["Fall"].now, "Dead");
+        drop(watch1);
+
+        let mut watch2 = ProxyWatch::open(rpc, None, None).await?;
+        assert!(watch2.current.snapshot_epoch > epoch1);
+
+        // Node recovers; testing with a different URL leaves UrlT/Fall stuck,
+        // while testing with the group's effective_test_url immediately heals both.
+        enabled.store(true, Ordering::Release);
+        let wrong_url = format!("http://127.0.0.1:{target_port}/other-app-url");
+        assert!(core.api.test_delay("Good", &wrong_url, 2000).await? > 0);
+        assert_eq!(core.api.topology().await?.proxies["UrlT"].now, "Dead");
+
+        let effective = watch2.current.proxies["UrlT"]
+            .effective_test_url(&wrong_url)
+            .to_owned();
+        assert_eq!(effective, group_url);
+        assert!(core.api.test_delay("Good", &effective, 2000).await? > 0);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while watch2.current.proxies["UrlT"].now != "Good"
+                || watch2.current.proxies["Fall"].now != "Good"
+            {
+                let rows = watch2.next().await;
+                watch2.apply(rows).await?;
+            }
+            anyhow::Ok(())
+        })
+        .await??;
+
+        drop(watch2);
+        core.stop().await?;
+        proxy_task.abort();
+        target_task.abort();
+        Ok(())
     }
 }

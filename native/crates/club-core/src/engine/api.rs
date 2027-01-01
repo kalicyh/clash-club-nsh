@@ -101,11 +101,59 @@ pub struct Proxy {
     pub now: String,
     pub fixed: Option<String>,
     pub all: Vec<String>,
+    #[serde(rename = "testUrl", default)]
+    pub test_url: String,
     pub alive: Option<bool>,
     pub hidden: bool,
     pub history: Vec<Delay>,
     pub udp: bool,
     pub icon: String,
+}
+
+impl Proxy {
+    pub fn is_group(&self) -> bool {
+        !self.all.is_empty()
+            || matches!(
+                self.kind.to_ascii_lowercase().as_str(),
+                "selector"
+                    | "select"
+                    | "smart"
+                    | "urltest"
+                    | "url-test"
+                    | "fallback"
+                    | "loadbalance"
+                    | "load-balance"
+                    | "relay"
+            )
+    }
+
+    pub fn is_auto_group(&self) -> bool {
+        matches!(
+            self.kind.to_ascii_lowercase().as_str(),
+            "urltest" | "url-test" | "fallback" | "loadbalance" | "load-balance" | "smart"
+        )
+    }
+
+    pub fn is_active_member(&self, name: &str) -> bool {
+        (!self.now.is_empty() && self.now == name)
+            || self
+                .fixed
+                .as_deref()
+                .is_some_and(|pinned| !pinned.is_empty() && pinned == name)
+    }
+
+    pub fn last_delay(&self) -> Option<u32> {
+        self.history.last().map(|entry| entry.delay)
+    }
+
+    pub fn effective_test_url<'a>(&'a self, fallback: &'a str) -> &'a str {
+        let custom = self.test_url.trim();
+        if self.is_auto_group() && !custom.is_empty() {
+            custom
+        } else {
+            fallback
+        }
+    }
 }
 
 #[derive(Default, Serialize, Deserialize, Clone)]
@@ -119,6 +167,12 @@ pub struct Proxies {
     pub proxies: BTreeMap<String, Proxy>,
     #[serde(default)]
     preview_order: Option<Vec<String>>,
+    /// Monotonic epoch assigned per live `ProxyWatch` / full snapshot read.
+    /// Allows UI overlays (`s.delays`) to discard stale latency entries whenever
+    /// a fresh snapshot replaces an older watch session (page switch, refresh,
+    /// hot-reload, or core resync). `0` for previews and synthetic test fixtures.
+    #[serde(default)]
+    pub snapshot_epoch: u64,
 }
 
 /// A dashboard only keeps the visible choices, never the full proxy history.
@@ -141,13 +195,8 @@ impl Proxies {
         while seen.insert(name) {
             let proxy = self.proxies.get(name)?;
             if proxy.all.is_empty() {
-                return (!proxy.kind.is_empty()
-                    && !proxy.pending_members
-                    && !matches!(
-                        proxy.kind.to_ascii_lowercase().as_str(),
-                        "selector" | "smart" | "urltest" | "fallback" | "loadbalance" | "relay"
-                    ))
-                .then(|| name.to_owned());
+                return (!proxy.kind.is_empty() && !proxy.pending_members && !proxy.is_group())
+                    .then(|| name.to_owned());
             }
             let next = proxy
                 .fixed
@@ -829,5 +878,68 @@ mod tests {
             "GLOBAL"
         );
         assert!(data.routes_with_preferred("direct", Some("MESL")).is_none());
+    }
+
+    #[test]
+    fn proxy_domain_helpers_handle_test_url_active_members_and_group_kinds() {
+        let data: Proxies = serde_json::from_value(json!({"proxies": {
+            "Auto": {
+                "type": "URLTest",
+                "now": "Good",
+                "fixed": "Pinned",
+                "all": ["Dead", "Good", "Pinned"],
+                "testUrl": "http://cp.cloudflare.com/generate_204"
+            },
+            "Fall": {
+                "type": "Fallback",
+                "now": "Good",
+                "fixed": "",
+                "all": ["Good"],
+                "testUrl": ""
+            },
+            "Sel": {
+                "type": "Selector",
+                "now": "Good",
+                "all": ["Good", "Dead"],
+                "testUrl": "http://provider.example/health"
+            },
+            "Good": {
+                "type": "Shadowsocks",
+                "history": [{"delay": 0}, {"delay": 42}]
+            }
+        }}))
+        .unwrap();
+
+        let auto = &data.proxies["Auto"];
+        assert!(auto.is_group());
+        assert!(auto.is_auto_group());
+        assert!(auto.is_active_member("Good"));
+        assert!(auto.is_active_member("Pinned"));
+        assert!(!auto.is_active_member("Dead"));
+        assert_eq!(
+            auto.effective_test_url("https://www.gstatic.com/generate_204"),
+            "http://cp.cloudflare.com/generate_204"
+        );
+
+        let fall = &data.proxies["Fall"];
+        assert!(fall.is_auto_group());
+        assert!(!fall.is_active_member(""));
+        assert_eq!(
+            fall.effective_test_url("https://www.gstatic.com/generate_204"),
+            "https://www.gstatic.com/generate_204"
+        );
+
+        let sel = &data.proxies["Sel"];
+        assert!(sel.is_group());
+        assert!(!sel.is_auto_group());
+        assert_eq!(
+            sel.effective_test_url("https://www.gstatic.com/generate_204"),
+            "https://www.gstatic.com/generate_204"
+        );
+
+        let leaf = &data.proxies["Good"];
+        assert!(!leaf.is_group());
+        assert!(!leaf.is_auto_group());
+        assert_eq!(leaf.last_delay(), Some(42));
     }
 }
