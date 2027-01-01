@@ -74,8 +74,8 @@ fn load_tray_icon(hinstance: windows_sys::Win32::Foundation::HMODULE) -> HICON {
             }
         }
     }
-    // SAFETY: embedded IDI_ICON = 1 from app.rc.
-    unsafe { LoadIconW(hinstance, 1usize as *const u16) }
+    // SAFETY: embedded IDI_ICON = 1 from app.rc (MAKEINTRESOURCEW(1)).
+    unsafe { LoadIconW(hinstance, std::ptr::without_provenance::<u16>(1)) }
 }
 
 unsafe fn show_context_menu(hwnd: HWND) {

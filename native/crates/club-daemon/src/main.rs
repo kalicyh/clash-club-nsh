@@ -14,12 +14,9 @@ use club_protocol::{
     write_msg,
 };
 use daemon::{DaemonConfig, DaemonExit, run_daemon};
-use std::{
-    path::Path,
-    process::ExitCode,
-    sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
-};
+#[cfg(unix)]
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::{path::Path, process::ExitCode, time::Duration};
 use tokio::sync::{mpsc, watch};
 
 #[cfg(unix)]

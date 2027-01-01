@@ -454,7 +454,11 @@ pub async fn run_daemon(
                     TrayCommand::SetMode(mode) => {
                         let _ = service.send(Action::Change(Change::Set(json!({"mode": mode}))));
                     }
-                    TrayCommand::Quit | TrayCommand::SystemTerminate => {
+                    TrayCommand::Quit => {
+                        break;
+                    }
+                    #[cfg(any(target_os = "macos", target_os = "windows"))]
+                    TrayCommand::SystemTerminate => {
                         break;
                     }
                 }
