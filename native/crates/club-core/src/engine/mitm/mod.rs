@@ -16,7 +16,10 @@ mod modules;
 mod script;
 pub mod trust;
 pub use script::Review;
-pub use trust::{CaStatus, MitmRuntimeGate, apply_runtime_gate, inspect_ca_on_disk};
+pub use trust::{
+    CaStatus, MitmRuntimeGate, apply_runtime_gate, inspect_ca_on_disk, install_ca_trust,
+    uninstall_ca_trust,
+};
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub enum Request {

@@ -104,7 +104,7 @@ fn enable_section(s: State) -> View {
             )
         } else if decrypt_tls && !allow_untrusted && !ca.trusted {
             Some(
-                "本机系统尚未信任该 CA，HTTPS 解密已自动暂停。信任后点击「重新检测信任」，或开启「本机未信任时也解密」。"
+                "本机系统尚未信任该 CA，HTTPS 解密已自动暂停。可点击下方「安装并信任 CA」，或开启「本机未信任时也解密」。"
                     .to_owned(),
             )
         } else {
@@ -190,15 +190,51 @@ fn certificate_section(s: State) -> View {
                 request(Certificate::TestLocalhost),
             )
         };
+        let install_trust = move || {
+            let note = match os() {
+                nsh_core::platform::Os::MacOs => {
+                    "将本机 MITM 公开证书安装到 macOS 系统钥匙串并设为始终信任，需要系统管理员密码或触控 ID 授权。私钥仅留在工作目录，随时可在此移除信任。"
+                }
+                nsh_core::platform::Os::Windows => {
+                    "将本机 MITM 公开证书安装到当前用户的「受信任的根证书颁发机构」，将弹出 Windows 安全确认窗口。私钥仅留在工作目录，随时可在此移除信任。"
+                }
+                _ => {
+                    "将通过 pkexec 请求管理员授权，把本机 MITM 公开证书写入系统信任存储并刷新证书束。私钥仅留在工作目录，随时可在此移除信任。"
+                }
+            };
+            s.confirm_action(
+                "安装并信任本机 CA",
+                note,
+                "安装并信任",
+                Action::InstallMitmCaTrust,
+            )
+        };
+        let remove_trust = move || {
+            let note = "将从系统信任库撤销并删除当前本机 MITM 公开 CA 证书，不会删除工作目录中的证书和私钥。若未开启「本机未信任时也解密」，HTTPS 解密将立即暂停。";
+            s.confirm_destructive(
+                "移除系统 CA 信任",
+                note,
+                "移除信任",
+                Action::UninstallMitmCaTrust,
+            )
+        };
         let mut bar = row().flex_wrap().gap(px(8.));
         if !ca.exists {
             bar = bar.child(primary_button("创建本机 CA", create).disabled(move || !running));
         } else {
-            bar = bar
-                .child(button("导出公开 CA", export))
-                .child(button("重新检测信任", move || {
-                    s.send(Action::RefreshMitmCa)
-                }));
+            if !ca.trusted {
+                bar = bar.child(
+                    primary_button("安装并信任 CA", install_trust).disabled(move || s.busy.get()),
+                );
+            }
+            bar = bar.child(button("导出公开 CA", export)).child(
+                button("重新检测信任", move || s.send(Action::RefreshMitmCa))
+                    .disabled(move || s.busy.get()),
+            );
+            if ca.trusted {
+                bar =
+                    bar.child(button("移除系统信任", remove_trust).disabled(move || s.busy.get()));
+            }
         }
         if running {
             bar = bar.child(button("查看 CA 信息", move || {
@@ -218,7 +254,7 @@ fn certificate_section(s: State) -> View {
             list::form().child(status_line).child(actions),
         ))
         .child(list::note(
-            "私钥仅留在内核工作目录（mitm/ca.key），不会自动修改系统信任。导出公开 CA 后可在系统证书管理器中手动信任。",
+            "私钥仅留在内核工作目录（mitm/ca.key），不会导出或写入系统。点击「安装并信任 CA」会弹出系统授权窗口；也可导出公开 CA 手动安装到其他设备。",
         ))
 }
 

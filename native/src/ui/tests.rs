@@ -3724,6 +3724,18 @@ fn mitm_more_card_and_page_manage_options_hostnames_and_modules() -> Result<(), 
                         .unwrap();
                         true
                     }
+                    Action::InstallMitmCaTrust => {
+                        let mut ca = s.mitm_ca.get_untracked();
+                        ca.trusted = true;
+                        s.receive(Event::MitmCa(ca));
+                        false
+                    }
+                    Action::UninstallMitmCaTrust => {
+                        let mut ca = s.mitm_ca.get_untracked();
+                        ca.trusted = false;
+                        s.receive(Event::MitmCa(ca));
+                        false
+                    }
                     _ => false,
                 };
                 if changed {
@@ -3750,8 +3762,20 @@ fn mitm_more_card_and_page_manage_options_hostnames_and_modules() -> Result<(), 
     app.press("label:前往MITM")?;
     app.wait_for("MITM 设置")?;
     app.wait_for("本机 CA · 系统未信任")?;
+    app.wait_for("安装并信任 CA")?;
     app.wait_for("导出公开 CA")?;
     app.wait_for("重新检测信任")?;
+
+    // One-click install & trust CA, then remove trust, both with explicit confirmation
+    app.press("安装并信任 CA")?;
+    app.wait_for("安装并信任本机 CA")?;
+    app.press("label:安装并信任")?;
+    app.wait_for("本机 CA · 系统已信任")?;
+    app.wait_for("移除系统信任")?;
+    app.press("移除系统信任")?;
+    app.wait_for("移除系统 CA 信任")?;
+    app.press("label:移除信任")?;
+    app.wait_for("本机 CA · 系统未信任")?;
 
     // Edit hostnames
     app.press("label:解密主机名")?;

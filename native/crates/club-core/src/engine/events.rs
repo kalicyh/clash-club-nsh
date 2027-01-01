@@ -348,6 +348,8 @@ pub enum Action {
     FilterGroup(Box<FilterGroupAction>),
     Uwp(super::uwp::UwpAction),
     RefreshMitmCa,
+    InstallMitmCaTrust,
+    UninstallMitmCaTrust,
     LocalHttp(super::mitm::capture::Command),
 }
 

@@ -1,10 +1,14 @@
-//! Read-only local MITM CA inspection, OS trust-store verification, and
-//! runtime `mitmTrustedCa` / `ca-fingerprint` gating for Concord.
+//! Local MITM CA inspection, OS trust-store verification / explicit installation,
+//! and runtime `mitmTrustedCa` / `ca-fingerprint` gating for Concord.
 use super::certificate::parse_public_cert_der;
 use crate::{config, storage};
-use ring::digest::{SHA256, digest};
+use anyhow::{Context, Result, bail, ensure};
+use ring::digest::{SHA1_FOR_LEGACY_USE_ONLY, SHA256, digest};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CaStatus {
@@ -39,6 +43,112 @@ pub fn format_sha256_colon(der: &[u8]) -> String {
         .map(|b| format!("{b:02X}"))
         .collect::<Vec<_>>()
         .join(":")
+}
+
+pub fn format_sha1_hex_upper(der: &[u8]) -> String {
+    digest(&SHA1_FOR_LEGACY_USE_ONLY, der)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect()
+}
+
+struct VerifiedPublicCa {
+    pem: String,
+    der: Vec<u8>,
+    sha256_colon: String,
+    sha1_hex_upper: String,
+}
+
+fn load_verified_public_ca(work_dir: &Path) -> Result<VerifiedPublicCa> {
+    let cert_path = storage::child(work_dir, "mitm/ca.crt")?;
+    let key_path = storage::child(work_dir, "mitm/ca.key")?;
+    ensure!(
+        cert_path.try_exists()? && key_path.try_exists()?,
+        "当前内核工作目录尚未创建本机 CA，请先创建本机 CA"
+    );
+    ensure!(
+        cert_path.is_file()
+            && !cert_path.is_symlink()
+            && key_path.is_file()
+            && !key_path.is_symlink(),
+        "本机 CA 文件类型异常（不支持符号链接）"
+    );
+    let bytes = storage::read_limited(&cert_path, 64 * 1024).context("无法读取本机 CA 文件")?;
+    let pem = std::str::from_utf8(&bytes)
+        .context("本机 CA 编码无效")?
+        .trim()
+        .to_owned();
+    let der = parse_public_cert_der(&pem)?;
+    let sha256_colon = format_sha256_colon(&der);
+    let sha1_hex_upper = format_sha1_hex_upper(&der);
+    Ok(VerifiedPublicCa {
+        pem,
+        der,
+        sha256_colon,
+        sha1_hex_upper,
+    })
+}
+
+/// Writes the already-verified public CA PEM to an exclusive temporary `.crt`
+/// file so OS tools receive an immutable, safe path with no TOCTOU risk.
+fn stage_public_cert(ca: &VerifiedPublicCa) -> Result<tempfile::TempPath> {
+    let mut temp = tempfile::Builder::new()
+        .prefix("clash-club-ca-")
+        .suffix(".crt")
+        .tempfile()
+        .context("无法准备临时证书文件")?;
+    temp.write_all(ca.pem.as_bytes())?;
+    temp.write_all(b"\n")?;
+    temp.flush()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Public certificate only (never contains private keys); world-readable so
+        // system trust tools running under root or another domain can read it.
+        std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o644))?;
+    }
+    Ok(temp.into_temp_path())
+}
+
+/// Installs and trusts the local MITM public CA certificate in the host OS
+/// trust store using the platform's native authorization flow.
+pub async fn install_ca_trust(work_dir: PathBuf) -> Result<CaStatus> {
+    ensure!(!cfg!(test), "测试环境不修改系统证书信任");
+    tokio::task::spawn_blocking(move || {
+        let ca = load_verified_public_ca(&work_dir)?;
+        let staged = stage_public_cert(&ca)?;
+        install_os_trust(&staged, &ca)?;
+        drop(staged);
+        let status = inspect_ca_on_disk(&work_dir);
+        ensure!(
+            status.exists && status.trusted,
+            "已完成安装命令，但系统尚未识别该 CA 为受信任状态，请检查系统证书管理器"
+        );
+        Ok(status)
+    })
+    .await
+    .context("安装系统 CA 信任任务中断")?
+}
+
+/// Removes the local MITM public CA certificate and its trust settings from
+/// the host OS trust store without touching files in the local work directory.
+pub async fn uninstall_ca_trust(work_dir: PathBuf) -> Result<CaStatus> {
+    ensure!(!cfg!(test), "测试环境不修改系统证书信任");
+    tokio::task::spawn_blocking(move || {
+        let ca = load_verified_public_ca(&work_dir)?;
+        let staged = stage_public_cert(&ca)?;
+        uninstall_os_trust(&staged, &ca)?;
+        drop(staged);
+        let status = inspect_ca_on_disk(&work_dir);
+        ensure!(
+            !status.trusted,
+            "系统仍信任该 CA（可能存在于其他钥匙串或自定义证书束中），请手动在系统证书管理器中移除"
+        );
+        Ok(status)
+    })
+    .await
+    .context("移除系统 CA 信任任务中断")?
 }
 
 /// Inspects `mitm/ca.crt` and `mitm/ca.key` under the core work directory and
@@ -196,6 +306,65 @@ pub fn apply_runtime_gate(cfg: &mut Value, control: &Value, work_dir: &Path) -> 
 }
 
 #[cfg(target_os = "macos")]
+fn run_macos_admin_applescript(script: &str, args: &[&str]) -> Result<()> {
+    let output = std::process::Command::new("/usr/bin/osascript")
+        .args(["-e", script, "--"])
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .context("无法调用 macOS 系统授权工具")?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    if stderr.contains("(-128)")
+        || stderr.to_ascii_lowercase().contains("user canceled")
+        || stderr.contains("用户已取消")
+    {
+        bail!("已取消系统授权");
+    }
+    if stderr.is_empty() {
+        bail!("系统钥匙串操作失败");
+    }
+    bail!("系统钥匙串操作失败：{stderr}");
+}
+
+#[cfg(target_os = "macos")]
+fn install_os_trust(staged_cert: &Path, _ca: &VerifiedPublicCa) -> Result<()> {
+    let cert_arg = staged_cert.to_str().context("临时证书路径包含无效字符")?;
+    const SCRIPT: &str = r#"on run argv
+set certPath to item 1 of argv
+do shell script "/usr/bin/security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain " & quoted form of certPath with administrator privileges with prompt "Clash Club 需要管理员权限，将本机 MITM 公开 CA 证书安装到系统钥匙串并设为始终信任。"
+end run"#;
+    run_macos_admin_applescript(SCRIPT, &[cert_arg])
+}
+
+#[cfg(target_os = "macos")]
+fn uninstall_os_trust(staged_cert: &Path, ca: &VerifiedPublicCa) -> Result<()> {
+    let cert_arg = staged_cert.to_str().context("临时证书路径包含无效字符")?;
+    ensure!(
+        ca.sha1_hex_upper.len() == 40 && ca.sha1_hex_upper.bytes().all(|b| b.is_ascii_hexdigit()),
+        "证书 SHA-1 指纹无效"
+    );
+    const SCRIPT: &str = r#"on run argv
+set certPath to item 1 of argv
+set sha1Hex to item 2 of argv
+do shell script "/usr/bin/security remove-trusted-cert -d " & quoted form of certPath & " >/dev/null 2>&1 || true; /usr/bin/security delete-certificate -Z " & quoted form of sha1Hex & " /Library/Keychains/System.keychain >/dev/null 2>&1 || true" with administrator privileges with prompt "Clash Club 需要管理员权限，从系统钥匙串移除本机 MITM CA 证书及其信任设置。"
+end run"#;
+    run_macos_admin_applescript(SCRIPT, &[cert_arg, &ca.sha1_hex_upper])?;
+    if is_os_trusted(staged_cert, &ca.der, &ca.sha256_colon) {
+        // Also clear user-domain trust settings if the user had trusted it in login keychain.
+        let _ = std::process::Command::new("/usr/bin/security")
+            .args(["remove-trusted-cert", cert_arg])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
 fn is_os_trusted(cert_path: &Path, _der: &[u8], _sha256_colon: &str) -> bool {
     std::process::Command::new("/usr/bin/security")
         .args(["verify-cert", "-c"])
@@ -209,15 +378,68 @@ fn is_os_trusted(cert_path: &Path, _der: &[u8], _sha256_colon: &str) -> bool {
 }
 
 #[cfg(target_os = "windows")]
-fn is_os_trusted(_cert_path: &Path, der: &[u8], _sha256_colon: &str) -> bool {
-    use ring::digest::SHA1_FOR_LEGACY_USE_ONLY;
+fn install_os_trust(staged_cert: &Path, _ca: &VerifiedPublicCa) -> Result<()> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let sha1: String = digest(&SHA1_FOR_LEGACY_USE_ONLY, der)
-        .as_ref()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let output = std::process::Command::new("certutil")
+        .args(["-user", "-addstore", "Root"])
+        .arg(staged_cert)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .context("无法调用 Windows certutil 安装证书")?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    if combined.contains("0x800704c7")
+        || combined.to_ascii_lowercase().contains("canceled")
+        || combined.contains("已取消")
+    {
+        bail!("已取消安装证书");
+    }
+    bail!("安装用户根证书失败，请检查系统证书权限")
+}
+
+#[cfg(target_os = "windows")]
+fn uninstall_os_trust(staged_cert: &Path, ca: &VerifiedPublicCa) -> Result<()> {
+    use std::{ffi::OsStr, os::windows::process::CommandExt};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    ensure!(
+        ca.sha1_hex_upper.len() == 40 && ca.sha1_hex_upper.bytes().all(|b| b.is_ascii_hexdigit()),
+        "证书 SHA-1 指纹无效"
+    );
+    let _ = std::process::Command::new("certutil")
+        .args(["-user", "-delstore", "Root", &ca.sha1_hex_upper])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    if is_os_trusted(staged_cert, &ca.der, &ca.sha256_colon) {
+        let params = format!("-delstore Root {}", ca.sha1_hex_upper);
+        let code = crate::engine::privilege::shell_execute_wait(
+            "runas",
+            OsStr::new("certutil"),
+            Some(OsStr::new(&params)),
+            SW_HIDE,
+            60_000,
+        )?;
+        ensure!(code == 0, "从本机根证书库移除证书失败");
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn is_os_trusted(_cert_path: &Path, der: &[u8], _sha256_colon: &str) -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let sha1 = format_sha1_hex_upper(der);
     for args in [
         &["-verifystore", "-user", "Root", sha1.as_str()][..],
         &["-verifystore", "Root", sha1.as_str()][..],
@@ -235,6 +457,117 @@ fn is_os_trusted(_cert_path: &Path, der: &[u8], _sha256_colon: &str) -> bool {
         }
     }
     false
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+struct LinuxTrustTarget {
+    dest: &'static str,
+    update_bin: &'static str,
+    update_arg: Option<&'static str>,
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn detect_linux_trust_target() -> Result<LinuxTrustTarget> {
+    let find =
+        |candidates: &[&'static str]| candidates.iter().copied().find(|p| Path::new(p).is_file());
+    if Path::new("/usr/local/share/ca-certificates").is_dir()
+        && let Some(bin) = find(&[
+            "/usr/sbin/update-ca-certificates",
+            "/sbin/update-ca-certificates",
+            "/usr/bin/update-ca-certificates",
+        ])
+    {
+        return Ok(LinuxTrustTarget {
+            dest: "/usr/local/share/ca-certificates/clash-club-mitm-ca.crt",
+            update_bin: bin,
+            update_arg: None,
+        });
+    }
+    if Path::new("/etc/ca-certificates/trust-source/anchors").is_dir()
+        && let Some(bin) = find(&["/usr/bin/update-ca-trust", "/usr/sbin/update-ca-trust"])
+    {
+        return Ok(LinuxTrustTarget {
+            dest: "/etc/ca-certificates/trust-source/anchors/clash-club-mitm-ca.crt",
+            update_bin: bin,
+            update_arg: Some("extract"),
+        });
+    }
+    if Path::new("/etc/pki/ca-trust/source/anchors").is_dir()
+        && let Some(bin) = find(&["/usr/bin/update-ca-trust", "/usr/sbin/update-ca-trust"])
+    {
+        return Ok(LinuxTrustTarget {
+            dest: "/etc/pki/ca-trust/source/anchors/clash-club-mitm-ca.crt",
+            update_bin: bin,
+            update_arg: Some("extract"),
+        });
+    }
+    bail!(
+        "未检测到支持的系统 CA 更新工具（update-ca-certificates / update-ca-trust），请导出公开 CA 后手动安装"
+    )
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn run_linux_pkexec(script: &str, args: &[&str], action: &str) -> Result<()> {
+    let output = match std::process::Command::new("pkexec")
+        .args(["/bin/sh", "-c", script, "clash-club-ca"])
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()
+    {
+        Ok(out) => out,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            bail!("未找到 pkexec，请导出公开 CA 后使用 sudo 手动安装到系统证书存储")
+        }
+        Err(err) => return Err(err.into()),
+    };
+    if matches!(output.status.code(), Some(126 | 127)) {
+        bail!("已取消管理员授权");
+    }
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        if stderr.is_empty() {
+            bail!("{action}失败");
+        }
+        bail!("{action}失败：{stderr}");
+    }
+    Ok(())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn install_os_trust(staged_cert: &Path, _ca: &VerifiedPublicCa) -> Result<()> {
+    let target = detect_linux_trust_target()?;
+    let src = staged_cert.to_str().context("临时证书路径包含无效字符")?;
+    if let Some(arg) = target.update_arg {
+        run_linux_pkexec(
+            r#"install -m 0644 "$1" "$2" && "$3" "$4""#,
+            &[src, target.dest, target.update_bin, arg],
+            "安装系统 CA 证书",
+        )
+    } else {
+        run_linux_pkexec(
+            r#"install -m 0644 "$1" "$2" && "$3""#,
+            &[src, target.dest, target.update_bin],
+            "安装系统 CA 证书",
+        )
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn uninstall_os_trust(_staged_cert: &Path, _ca: &VerifiedPublicCa) -> Result<()> {
+    let target = detect_linux_trust_target()?;
+    if let Some(arg) = target.update_arg {
+        run_linux_pkexec(
+            r#"rm -f "$1" && "$2" "$3""#,
+            &[target.dest, target.update_bin, arg],
+            "移除系统 CA 证书",
+        )
+    } else {
+        run_linux_pkexec(
+            r#"rm -f "$1" && "$2""#,
+            &[target.dest, target.update_bin],
+            "移除系统 CA 证书",
+        )
+    }
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -355,5 +688,41 @@ mod tests {
         assert!(!gate.ca_status.exists);
         assert_eq!(cfg["mitm"]["decrypt-tls"], false);
         assert_eq!(gate.trusted_ca.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn verified_public_ca_loader_rejects_missing_or_private_key_and_stages_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(load_verified_public_ca(dir.path()).is_err());
+
+        let fp = write_dummy_ca(dir.path());
+        let ca = load_verified_public_ca(dir.path()).unwrap();
+        assert_eq!(ca.sha256_colon, fp);
+        assert_eq!(ca.sha1_hex_upper.len(), 40);
+        assert!(ca.sha1_hex_upper.bytes().all(|b| b.is_ascii_hexdigit()));
+
+        let staged = stage_public_cert(&ca).unwrap();
+        let staged_path = staged.to_path_buf();
+        let staged_text = std::fs::read_to_string(&staged_path).unwrap();
+        assert!(staged_text.contains("BEGIN CERTIFICATE"));
+        assert!(!staged_text.contains("PRIVATE KEY"));
+        drop(staged);
+        assert!(!staged_path.exists());
+
+        // Corrupt cert file with private key must be rejected.
+        std::fs::write(
+            dir.path().join("mitm/ca.crt"),
+            "-----BEGIN PRIVATE KEY-----\nMAA=\n-----END PRIVATE KEY-----\n",
+        )
+        .unwrap();
+        assert!(load_verified_public_ca(dir.path()).is_err());
+    }
+
+    #[tokio::test]
+    async fn trust_mutation_is_blocked_in_test_builds() {
+        let dir = tempfile::tempdir().unwrap();
+        write_dummy_ca(dir.path());
+        assert!(install_ca_trust(dir.path().to_path_buf()).await.is_err());
+        assert!(uninstall_ca_trust(dir.path().to_path_buf()).await.is_err());
     }
 }

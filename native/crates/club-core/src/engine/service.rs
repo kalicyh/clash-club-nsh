@@ -3498,6 +3498,38 @@ impl Service {
                     let _ = self.apply(self.catalog.draft(), true).await;
                 }
             }
+            InstallMitmCaTrust => {
+                ensure!(
+                    self.page == Some(Page::Mitm),
+                    "请在 MITM 设置中安装 CA 信任"
+                );
+                let work_dir =
+                    CoreFiles::work_dir(&self.ws, &self.catalog, self.catalog.current())?;
+                let status = super::mitm::install_ca_trust(work_dir).await?;
+                self.mitm_ca = status.clone();
+                self.emit(Event::MitmCa(status)).await;
+                if self.process.is_some() && crate::config::mitm::enabled(&self.catalog.control) {
+                    let _ = self.apply(self.catalog.draft(), true).await;
+                }
+                self.emit(Event::Notice("已安装并信任本机 MITM CA".into()))
+                    .await;
+            }
+            UninstallMitmCaTrust => {
+                ensure!(
+                    self.page == Some(Page::Mitm),
+                    "请在 MITM 设置中移除 CA 信任"
+                );
+                let work_dir =
+                    CoreFiles::work_dir(&self.ws, &self.catalog, self.catalog.current())?;
+                let status = super::mitm::uninstall_ca_trust(work_dir).await?;
+                self.mitm_ca = status.clone();
+                self.emit(Event::MitmCa(status)).await;
+                if self.process.is_some() && crate::config::mitm::enabled(&self.catalog.control) {
+                    let _ = self.apply(self.catalog.draft(), true).await;
+                }
+                self.emit(Event::Notice("已从系统移除本机 MITM CA 信任".into()))
+                    .await;
+            }
             LocalHttp(command) => {
                 use super::mitm::capture::{Command, Recorder};
                 match command {
