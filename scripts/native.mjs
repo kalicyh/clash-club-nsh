@@ -357,20 +357,24 @@ function macBundle(output, exe, uiExe, manifest) {
   run('/usr/bin/lipo', [join(uiBinDir, uiBinName), '-verify_arch', arch])
   copy(join(root, 'build', 'icon.icns'), join(uiResDir, 'AppIcon.icns'))
   const uiBundleId = `${manifest.id}.ui`
-  writeMacPlist(join(uiContents, 'Info.plist'), {
-    CFBundleDevelopmentRegion: 'zh_CN',
-    CFBundleDisplayName: manifest.name,
-    CFBundleName: manifest.name,
-    CFBundleIdentifier: uiBundleId,
-    CFBundleExecutable: uiBinName,
-    CFBundleIconFile: 'AppIcon',
-    CFBundlePackageType: 'APPL',
-    CFBundleShortVersionString: manifest.version,
-    CFBundleVersion: String(manifest.build),
-    CFBundleInfoDictionaryVersion: '6.0',
-    LSApplicationCategoryType: 'public.app-category.utilities',
-    LSMinimumSystemVersion: arch === 'arm64' ? '13.0' : '12.0'
-  })
+  writeMacPlist(
+    join(uiContents, 'Info.plist'),
+    {
+      CFBundleDevelopmentRegion: 'zh_CN',
+      CFBundleDisplayName: manifest.name,
+      CFBundleName: manifest.name,
+      CFBundleIdentifier: uiBundleId,
+      CFBundleExecutable: uiBinName,
+      CFBundleIconFile: 'AppIcon',
+      CFBundlePackageType: 'APPL',
+      CFBundleShortVersionString: manifest.version,
+      CFBundleVersion: String(manifest.build),
+      CFBundleInfoDictionaryVersion: '6.0',
+      LSApplicationCategoryType: 'public.app-category.utilities',
+      LSMinimumSystemVersion: arch === 'arm64' ? '13.0' : '12.0'
+    },
+    '<key>LSUIElement</key><true/>\n'
+  )
   sign(uiApp, true, uiBundleId)
   run('/usr/bin/codesign', ['--verify', '--deep', '--strict', uiApp])
 

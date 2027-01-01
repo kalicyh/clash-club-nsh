@@ -365,6 +365,7 @@ impl State {
                     self.notice.set(None);
                     self.remote.replace(Some(ipc));
                     self.apply_bootstrap(snapshot);
+                    self.focus.set(true);
                     let visible_page = self.visible().then(|| self.page.get_untracked());
                     self.send(self.view_subscription(visible_page));
                     let handle = spawn(async move {

@@ -36,6 +36,12 @@ fn main() -> impl std::process::Termination {
         platform::AppSource::Rust(root),
         platform::AppOptions {
             title: meta["name"].as_str().unwrap().into(),
+            #[cfg(target_os = "macos")]
+            activation_policy: if remote {
+                platform::ActivationPolicy::Accessory
+            } else {
+                platform::ActivationPolicy::Regular
+            },
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             app_id: app_id.into(),
             #[cfg(target_os = "windows")]

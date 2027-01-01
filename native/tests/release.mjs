@@ -259,7 +259,7 @@ test(
     assert.equal(uiPlist.CFBundleIdentifier, 'org.example.fixture.ui')
     assert.equal(uiPlist.CFBundleExecutable, 'clash-club-ui')
     assert.equal(uiPlist.CFBundleDisplayName, 'Fixture')
-    assert.equal(uiPlist.LSUIElement, undefined)
+    assert.equal(uiPlist.LSUIElement, true)
     assert.deepEqual(
       readFileSync(join(app, 'Contents', 'Resources', 'service-icons-LICENSE.md')),
       readFileSync(join(native, 'assets', 'services', 'LICENSE.md'))
