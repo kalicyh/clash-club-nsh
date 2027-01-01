@@ -193,7 +193,7 @@ fn certificate_section(s: State) -> View {
         let install_trust = move || {
             let note = match os() {
                 nsh_core::platform::Os::MacOs => {
-                    "将本机 MITM 公开证书安装到 macOS 系统钥匙串并设为始终信任，需要系统管理员密码或触控 ID 授权。私钥仅留在工作目录，随时可在此移除信任。"
+                    "将本机 MITM 公开证书安装到当前账户的 macOS 登录钥匙串并设为始终信任，将弹出密码或触控 ID 确认窗口。私钥仅留在工作目录，随时可在此移除信任。"
                 }
                 nsh_core::platform::Os::Windows => {
                     "将本机 MITM 公开证书安装到当前用户的「受信任的根证书颁发机构」，将弹出 Windows 安全确认窗口。私钥仅留在工作目录，随时可在此移除信任。"

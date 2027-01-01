@@ -55,8 +55,11 @@ pub fn format_sha1_hex_upper(der: &[u8]) -> String {
 
 struct VerifiedPublicCa {
     pem: String,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     der: Vec<u8>,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     sha256_colon: String,
+    #[cfg_attr(all(unix, not(target_os = "macos")), allow(dead_code))]
     sha1_hex_upper: String,
 }
 
@@ -306,56 +309,86 @@ pub fn apply_runtime_gate(cfg: &mut Value, control: &Value, work_dir: &Path) -> 
 }
 
 #[cfg(target_os = "macos")]
-fn run_macos_admin_applescript(script: &str, args: &[&str]) -> Result<()> {
-    let output = std::process::Command::new("/usr/bin/osascript")
-        .args(["-e", script, "--"])
-        .args(args)
+fn macos_user_keychain() -> Result<PathBuf> {
+    let output = std::process::Command::new("/usr/bin/security")
+        .args(["default-keychain", "-d", "user"])
         .stdin(std::process::Stdio::null())
         .output()
-        .context("无法调用 macOS 系统授权工具")?;
+        .context("无法查询 macOS 登录钥匙串")?;
+    ensure!(output.status.success(), "无法读取 macOS 默认登录钥匙串");
+    let raw = String::from_utf8_lossy(&output.stdout);
+    let path = raw.trim().trim_matches('"').trim();
+    ensure!(!path.is_empty(), "未找到 macOS 默认登录钥匙串");
+    Ok(PathBuf::from(path))
+}
+
+#[cfg(target_os = "macos")]
+fn is_macos_user_canceled(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    stderr.contains("(-128)")
+        || stderr.contains("-60006")
+        || lower.contains("user canceled")
+        || lower.contains("user cancelled")
+        || lower.contains("errsecusercanceled")
+        || stderr.contains("用户已取消")
+}
+
+#[cfg(target_os = "macos")]
+fn check_macos_security_output(output: std::process::Output, action: &str) -> Result<()> {
     if output.status.success() {
         return Ok(());
     }
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-    if stderr.contains("(-128)")
-        || stderr.to_ascii_lowercase().contains("user canceled")
-        || stderr.contains("用户已取消")
-    {
+    if is_macos_user_canceled(&stderr) {
         bail!("已取消系统授权");
     }
     if stderr.is_empty() {
-        bail!("系统钥匙串操作失败");
+        bail!("{action}失败");
     }
-    bail!("系统钥匙串操作失败：{stderr}");
+    bail!("{action}失败：{stderr}");
 }
 
 #[cfg(target_os = "macos")]
 fn install_os_trust(staged_cert: &Path, _ca: &VerifiedPublicCa) -> Result<()> {
-    let cert_arg = staged_cert.to_str().context("临时证书路径包含无效字符")?;
-    const SCRIPT: &str = r#"on run argv
-set certPath to item 1 of argv
-do shell script "/usr/bin/security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain " & quoted form of certPath with administrator privileges with prompt "Clash Club 需要管理员权限，将本机 MITM 公开 CA 证书安装到系统钥匙串并设为始终信任。"
-end run"#;
-    run_macos_admin_applescript(SCRIPT, &[cert_arg])
+    // Invoke `/usr/bin/security` directly inside the user's Aqua GUI session
+    // (never via `osascript ... with administrator privileges`, which strips
+    // GUI session access and makes `SecTrustSettingsSetTrustSettings` fail
+    // with "no user interaction was possible" on modern macOS).
+    let keychain = macos_user_keychain()?;
+    let output = std::process::Command::new("/usr/bin/security")
+        .args(["add-trusted-cert", "-r", "trustRoot", "-k"])
+        .arg(&keychain)
+        .arg(staged_cert)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .context("无法调用 macOS security 命令")?;
+    check_macos_security_output(output, "安装登录钥匙串 CA 信任")
 }
 
 #[cfg(target_os = "macos")]
 fn uninstall_os_trust(staged_cert: &Path, ca: &VerifiedPublicCa) -> Result<()> {
-    let cert_arg = staged_cert.to_str().context("临时证书路径包含无效字符")?;
     ensure!(
         ca.sha1_hex_upper.len() == 40 && ca.sha1_hex_upper.bytes().all(|b| b.is_ascii_hexdigit()),
         "证书 SHA-1 指纹无效"
     );
-    const SCRIPT: &str = r#"on run argv
-set certPath to item 1 of argv
-set sha1Hex to item 2 of argv
-do shell script "/usr/bin/security remove-trusted-cert -d " & quoted form of certPath & " >/dev/null 2>&1 || true; /usr/bin/security delete-certificate -Z " & quoted form of sha1Hex & " /Library/Keychains/System.keychain >/dev/null 2>&1 || true" with administrator privileges with prompt "Clash Club 需要管理员权限，从系统钥匙串移除本机 MITM CA 证书及其信任设置。"
-end run"#;
-    run_macos_admin_applescript(SCRIPT, &[cert_arg, &ca.sha1_hex_upper])?;
-    if is_os_trusted(staged_cert, &ca.der, &ca.sha256_colon) {
-        // Also clear user-domain trust settings if the user had trusted it in login keychain.
+    let output = std::process::Command::new("/usr/bin/security")
+        .arg("remove-trusted-cert")
+        .arg(staged_cert)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .context("无法调用 macOS security 命令")?;
+    // If the cert is no longer in user trust settings (e.g. only in System keychain),
+    // still delete any copy in the login keychain and let the post-check report clearly.
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if is_macos_user_canceled(&stderr) {
+            bail!("已取消系统授权");
+        }
+    }
+    if let Ok(keychain) = macos_user_keychain() {
         let _ = std::process::Command::new("/usr/bin/security")
-            .args(["remove-trusted-cert", cert_arg])
+            .args(["delete-certificate", "-Z", &ca.sha1_hex_upper])
+            .arg(&keychain)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
