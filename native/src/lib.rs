@@ -45,7 +45,14 @@ pub fn App() -> impl IntoElement {
             }
         }
     });
-    on_quit_request(move || state.quit());
+    on_quit_request(move || {
+        #[cfg(target_os = "macos")]
+        if state.is_remote() {
+            state.detach_ui();
+            return;
+        }
+        state.quit();
+    });
     // In standalone/in-process mode, keep OS shutdown/logoff pending until the
     // service restores networking. In split-process mode, `club-daemon` owns
     // system shutdown handling.

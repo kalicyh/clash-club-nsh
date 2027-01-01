@@ -431,6 +431,17 @@ impl State {
     pub fn quit(self) {
         self.exit(false);
     }
+    /// Exits only the ephemeral UI process while leaving `club-daemon`, Concord,
+    /// networking, and the menu bar tray icon running in the background.
+    #[cfg(target_os = "macos")]
+    pub fn detach_ui(self) {
+        if self.quitting.get_untracked() {
+            return;
+        }
+        self.quitting.set(true);
+        self.open.set(false);
+        quit();
+    }
     fn exit(self, restart: bool) {
         self.exit_with(
             restart,
