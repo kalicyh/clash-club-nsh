@@ -128,6 +128,7 @@ pub(crate) struct State {
     filters: Stored<HashMap<Page, String>>,
     pub connection_sort: Signal<u8>,
     pub(super) connection_owner: activity::owners::Selection,
+    pub(super) rule_target: activity::targets::Selection,
     pub status: Signal<Option<Status>>,
     pub app_update: Signal<UpdateState>,
     pub uwp_loopback: Signal<Option<Arc<crate::engine::uwp::UwpSnapshot>>>,
@@ -219,6 +220,7 @@ impl State {
             filters: stored(HashMap::new()),
             connection_sort: signal(0),
             connection_owner: activity::owners::Selection::new(),
+            rule_target: activity::targets::Selection::new(),
             status: live(None),
             app_update: signal(UpdateState::Idle),
             uwp_loopback: live(None),
@@ -962,6 +964,7 @@ impl State {
                     self.preflight.set(String::new());
                     self.expanded.set(None);
                     self.show_hidden.set(false);
+                    self.rule_target.reset();
                 }
                 // Concord's totals and speed samples belong to one core process.
                 if pid_changed || status.pid.is_none() {
@@ -975,6 +978,7 @@ impl State {
                 if status.pid.is_none() {
                     self.connections.set(Arc::default());
                     self.rules.set(Arc::default());
+                    self.rule_target.reset();
                     self.providers.set(Arc::default());
                     self.end_test();
                 }

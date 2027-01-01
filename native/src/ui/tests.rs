@@ -1920,6 +1920,133 @@ fn connection_owners_combine_with_search_and_split_helpers() -> Result<(), Strin
     Ok(())
 }
 
+#[component]
+fn RuleTargetsFixture() -> impl IntoElement {
+    let s = running_state();
+    let initial_rules: Vec<Rule> = vec![
+        serde_json::from_value(
+            json!({"type":"Domain","index":10,"payload":"ads.invalid","proxy":"REJECT"}),
+        )
+        .unwrap(),
+        serde_json::from_value(
+            json!({"type":"DomainSuffix","index":11,"payload":"cn.invalid","proxy":"DIRECT"}),
+        )
+        .unwrap(),
+        serde_json::from_value(
+            json!({"type":"Domain","index":12,"payload":"app.invalid","proxy":"Proxy","extra":{"disabled":true}}),
+        )
+        .unwrap(),
+        serde_json::from_value(json!({"type":"GeoIP","payload":"CN","proxy":"DIRECT"})).unwrap(),
+        serde_json::from_value(
+            json!({"type":"Match","index":14,"payload":"fallback.invalid","proxy":"Proxy"}),
+        )
+        .unwrap(),
+    ];
+    let store = stored(initial_rules);
+    effect(move || {
+        if s.page.get() == Page::Rules {
+            let snapshot = store.with(|v| Arc::new(v.clone()));
+            s.receive(Event::Rules(snapshot));
+        }
+    });
+    let (client, mut actions) = crate::engine::service::Client::capture();
+    s.client.replace(Some(client));
+    let task = spawn(async move {
+        while let Some((action, ticket)) = actions.recv().await {
+            if let Action::ToggleRule(idx, disabled) = action {
+                let updated = store.with(|rules| {
+                    if let Some(rule) = rules
+                        .iter_mut()
+                        .enumerate()
+                        .find(|(pos, r)| r.index.unwrap_or(*pos) == idx)
+                        .map(|(_, r)| r)
+                    {
+                        rule.disabled = disabled;
+                        rule.extra = None;
+                    }
+                    Arc::new(rules.clone())
+                });
+                s.receive(Event::Rules(updated));
+                if let Some(id) = ticket {
+                    s.receive(Event::Completed(id, Ok(())));
+                }
+            }
+        }
+    });
+    cleanup(move || task.cancel());
+    crate::window(s)
+}
+
+#[test]
+fn rule_targets_filter_search_toggle_and_fit_narrow_window() -> Result<(), String> {
+    let mut app = fixture_on(
+        Root::of::<RuleTargetsFixture>(),
+        nsh_core::platform::Os::MacOs,
+        892.,
+        600.,
+    );
+    app.wait_for("停止内核")?;
+    app.press("label:路由规则")?;
+    app.wait_for("共 5 条规则，开关仅在本次运行生效。")?;
+    for name in [
+        "label:筛选 · 全部规则",
+        "label:筛选 · DIRECT",
+        "label:筛选 · Proxy",
+        "label:筛选 · REJECT",
+        "目标",
+        "ads.invalid",
+        "已关闭",
+    ] {
+        assert!(!app.screen().layout(name)?.unwrap().clipped, "{name}");
+    }
+    assert!(app.shows("目标"));
+
+    app.press("label:筛选 · Proxy")?;
+    app.wait_for("目标「Proxy」· 2 / 共 5 条规则，开关仅在本次运行生效。")?;
+    assert!(!app.shows("目标"));
+    assert!(app.shows("app.invalid") && app.shows("fallback.invalid"));
+    assert!(!app.shows("ads.invalid") && !app.shows("cn.invalid"));
+    assert!(app.shows("3"));
+    for name in [
+        "label:筛选 · Proxy",
+        "app.invalid",
+        "fallback.invalid",
+        "已关闭",
+        "已开启",
+    ] {
+        assert!(!app.screen().layout(name)?.unwrap().clipped, "{name}");
+    }
+
+    app.type_text("label:筛选", "app.")?;
+    app.wait_for("目标「Proxy」· 匹配 1 / 本目标 2 条（共 5 条），开关仅在本次运行生效。")?;
+    assert!(app.shows("app.invalid") && !app.shows("fallback.invalid"));
+    app.press("role:switch[规则状态]")?;
+    app.wait_for("已开启")?;
+    assert!(app.shows("目标「Proxy」· 匹配 1 / 本目标 2 条（共 5 条），开关仅在本次运行生效。"));
+
+    app.type_text("label:筛选", "zzz")?;
+    app.wait_for("没有匹配的规则")?;
+    app.wait_for("在目标「Proxy」中未找到「app.zzz」")?;
+    app.wait_for("查看全部规则")?;
+    app.press("清除搜索")?;
+    app.wait_for("目标「Proxy」· 2 / 共 5 条规则，开关仅在本次运行生效。")?;
+    assert!(app.shows("app.invalid") && app.shows("fallback.invalid"));
+
+    app.press("label:筛选 · DIRECT")?;
+    app.wait_for("目标「DIRECT」· 2 / 共 5 条规则，开关仅在本次运行生效。")?;
+    app.type_text("label:筛选", "GeoIP")?;
+    app.wait_for("目标「DIRECT」· 匹配 1 / 本目标 2 条（共 5 条），开关仅在本次运行生效。")?;
+    assert!(app.shows("4"));
+    app.press("role:switch[规则状态]")?;
+    app.wait_for("已关闭")?;
+
+    app.press("清除")?;
+    app.press("label:筛选 · 全部规则")?;
+    app.wait_for("共 5 条规则，开关仅在本次运行生效。")?;
+    assert!(app.shows("目标"));
+    Ok(())
+}
+
 #[test]
 fn native_lists_filter_pause_and_clear() -> Result<(), String> {
     let mut app = fixture(1120., 740.);

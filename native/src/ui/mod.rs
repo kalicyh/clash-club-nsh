@@ -660,7 +660,12 @@ fn notices(s: State) -> impl IntoElement {
 fn page_area(s: State, page: Page) -> View {
     let custom_home = page == Page::Overview && s.themes.has_dashboard();
     let mut area = view().flex_1().min_w(px(0.)).min_h(px(0.));
-    if !custom_home && !matches!(page, Page::Connections | Page::Profiles | Page::Overrides) {
+    if !custom_home
+        && !matches!(
+            page,
+            Page::Connections | Page::Rules | Page::Profiles | Page::Overrides
+        )
+    {
         area = area.child(Entrance::stage(0).reveal(page_header(s, page).px(gutter), 4.));
     }
     let mut body = view().flex_1().min_h(px(0.));

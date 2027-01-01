@@ -1,4 +1,5 @@
 pub(super) mod owners;
+pub(super) mod targets;
 use super::*;
 use crate::engine::{
     api::Connections,
@@ -567,136 +568,226 @@ pub(super) fn rule_tools(s: State) -> View {
     )
 }
 
+fn rule_col_gap() -> Points {
+    px(if window().width.0 < 980. { 6. } else { 8. })
+}
+
+fn rule_index_width() -> Points {
+    px((window().width.0 * 0.036).clamp(32., 40.))
+}
+
+fn rule_kind_width() -> Points {
+    px(((window().width.0 - 892.) * 0.12 + 72.).clamp(72., 104.))
+}
+
+fn rule_target_width() -> Points {
+    px(((window().width.0 - 892.) * 0.16 + 72.).clamp(72., 124.))
+}
+
+const RULE_STATUS_WIDTH: f32 = 92.;
+
 pub(super) fn rules(s: State) -> View {
-    let ids = computed(move || {
-        let q = s.filter.get().trim().to_lowercase();
+    const HINT: &str = "搜索规则、内容或目标";
+    let target_ids = computed(move || {
+        let _ = s.rule_target.is_selected();
         s.rules.with(|rules| {
             rules
                 .iter()
                 .enumerate()
-                .filter(|(_, r)| {
-                    matches_filter(&q, &r.kind)
-                        || matches_filter(&q, &r.payload)
-                        || matches_filter(&q, &r.proxy)
-                })
+                .filter(|(_, r)| s.rule_target.matches(r))
                 .map(|(i, _)| i)
                 .collect::<Vec<_>>()
         })
     });
-    view()
-        .flex_1()
-        .gap_3()
-        .child(
-            toolbar(s, "搜索规则、内容或目标")
-                .child(button("规则集工具", move || {
-                    s.panel.set(Some(Panel::RuleTools))
-                }))
-                .child(button("编辑规则覆写", move || {
-                    if let Some(c) = s.config() {
-                        s.send(Action::RuleOverrides {
-                            profile: c.current().into(),
-                            global: false,
-                        })
-                    }
-                })),
-        )
-        .child(only_running(s, move || {
-            table()
-                .child(
-                    secondary(move || {
-                        let shown = ids.with(Vec::len);
-                        let total = s.rules.with(|r| r.len());
-                        if shown < total {
-                            format!("匹配 {shown} / 共 {total} 条规则，开关仅在本次运行生效。")
-                        } else {
-                            format!("共 {total} 条规则，开关仅在本次运行生效。")
-                        }
+    let ids = computed(move || {
+        let q = s.filter.get().trim().to_lowercase();
+        let in_target = target_ids.get();
+        if q.is_empty() {
+            return in_target;
+        }
+        s.rules.with(|rules| {
+            in_target
+                .into_iter()
+                .filter(|&i| {
+                    rules.get(i).is_some_and(|r| {
+                        matches_filter(&q, &r.kind)
+                            || matches_filter(&q, &r.payload)
+                            || matches_filter(&q, &r.proxy)
                     })
-                    .px(px(9.)),
-                )
-                .child(
-                    table_header()
-                        .child(secondary("序号").w(px(44.)))
-                        .child(secondary("类型").w(px(103.)))
-                        .child(secondary("匹配内容").flex_1())
-                        .child(secondary("目标").w(px(125.)))
-                        .child(secondary("状态").w(px(93.))),
-                )
-                .child(
-                    list(
-                        move || ids.with(Vec::len),
-                        move |at| {
-                            let rule = move || {
-                                ids.with(|i| {
-                                    i.get(at.index())
-                                        .and_then(|n| s.rules.with(|r| r.get(*n).cloned()))
-                                })
-                                .unwrap_or_default()
-                            };
-                            let index = move || {
-                                ids.with(|rows| rows.get(at.index()).copied())
-                                    .map(|pos| rule().index.unwrap_or(pos))
-                            };
-                            let pending = move || {
-                                s.feedback.find(|i| match i {
-                                    feedback::Intent::Rule(id, disabled)
-                                        if Some(*id) == index() =>
-                                    {
-                                        Some(!*disabled)
-                                    }
-                                    _ => None,
-                                })
-                            };
-                            table_row(45.)
-                                .child(
-                                    secondary(move || {
-                                        ids.with(|i| {
-                                            i.get(at.index())
-                                                .map_or_else(String::new, |n| (*n + 1).to_string())
-                                        })
-                                    })
-                                    .w(px(44.)),
-                                )
-                                .child(
-                                    secondary(move || rule().kind)
-                                        .w(px(103.))
-                                        .truncate()
-                                        .text_color(accent()),
-                                )
-                                .child(label(move || rule().payload).flex_1().truncate())
-                                .child(secondary(move || rule().proxy).w(px(125.)).truncate())
-                                .child(
-                                    toggle(
-                                        "规则状态",
-                                        move || pending().unwrap_or_else(|| !rule().is_disabled()),
-                                        move || {
-                                            if let Some(i) =
-                                                ids.with(|v| v.get(at.index()).copied())
-                                            {
-                                                let r = rule();
-                                                s.send(Action::ToggleRule(
-                                                    r.index.unwrap_or(i),
-                                                    !r.is_disabled(),
-                                                ))
-                                            }
-                                        },
-                                    )
-                                    .disabled(move || pending().is_some()),
-                                )
-                        },
-                    )
-                    .fade_edges()
-                    .estimated_item_size(px(45.))
-                    .flex_1()
-                    .empty(no_items(
-                        s,
-                        Page::Rules,
-                        "规则",
-                        "暂无规则",
-                        "请检查当前配置的规则列表。",
-                    )),
-                )
+                })
+                .collect::<Vec<_>>()
+        })
+    });
+    let compact = signal(false);
+    let filter = search_field(
+        s,
+        HINT,
+        move || if compact.get() { "搜索规则" } else { HINT }.to_owned(),
+        false,
+    )
+    .on_layout(move |b: &Bounds<Points>| compact.set(b.size.width.0 < 260.));
+    let header = page_header(s, Page::Rules)
+        .gap(px(8.))
+        .child(filter)
+        .child(button("规则集工具", move || {
+            s.panel.set(Some(Panel::RuleTools))
         }))
+        .child(button("编辑规则覆写", move || {
+            if let Some(c) = s.config() {
+                s.send(Action::RuleOverrides {
+                    profile: c.current().into(),
+                    global: false,
+                })
+            }
+        }));
+    let body = only_running(s, move || {
+        row()
+            .items_stretch()
+            .min_h(px(0.))
+            .flex_1()
+            .gap(px(12.))
+            .child(targets::panel(s))
+            .child(
+                table()
+                    .min_w(px(0.))
+                    .child(
+                        secondary(move || {
+                            let shown = ids.with(Vec::len);
+                            let total = s.rules.with(|r| r.len());
+                            let has_query = s.filter.with(|q| !q.trim().is_empty());
+                            match s.rule_target.selected() {
+                                Some(target) => {
+                                    let name = targets::target_display_name(&target);
+                                    if has_query {
+                                        let in_target = target_ids.with(Vec::len);
+                                        format!(
+                                            "目标「{name}」· 匹配 {shown} / 本目标 {in_target} 条（共 {total} 条），开关仅在本次运行生效。"
+                                        )
+                                    } else {
+                                        format!(
+                                            "目标「{name}」· {shown} / 共 {total} 条规则，开关仅在本次运行生效。"
+                                        )
+                                    }
+                                }
+                                None if has_query || shown < total => {
+                                    format!(
+                                        "匹配 {shown} / 共 {total} 条规则，开关仅在本次运行生效。"
+                                    )
+                                }
+                                None => format!("共 {total} 条规则，开关仅在本次运行生效。"),
+                            }
+                        })
+                        .px(px(9.)),
+                    )
+                    .child(
+                        table_header()
+                            .gap(rule_col_gap)
+                            .child(secondary("序号").w(rule_index_width).flex_shrink_0())
+                            .child(secondary("类型").w(rule_kind_width).flex_shrink_0())
+                            .child(secondary("匹配内容").flex_1().min_w(px(0.)).truncate())
+                            .child(when(
+                                move || !s.rule_target.is_selected(),
+                                move || secondary("目标").w(rule_target_width).flex_shrink_0(),
+                            ))
+                            .child(secondary("状态").w(px(RULE_STATUS_WIDTH)).flex_shrink_0()),
+                    )
+                    .child(
+                        list(
+                            move || ids.with(Vec::len),
+                            move |at| {
+                                let rule = move || {
+                                    ids.with(|i| {
+                                        i.get(at.index())
+                                            .and_then(|n| s.rules.with(|r| r.get(*n).cloned()))
+                                    })
+                                    .unwrap_or_default()
+                                };
+                                let index = move || {
+                                    ids.with(|rows| rows.get(at.index()).copied())
+                                        .map(|pos| rule().index.unwrap_or(pos))
+                                };
+                                let pending = move || {
+                                    s.feedback.find(|i| match i {
+                                        feedback::Intent::Rule(id, disabled)
+                                            if Some(*id) == index() =>
+                                        {
+                                            Some(!*disabled)
+                                        }
+                                        _ => None,
+                                    })
+                                };
+                                table_row(45.)
+                                    .gap(rule_col_gap)
+                                    .child(
+                                        secondary(move || {
+                                            ids.with(|i| {
+                                                i.get(at.index()).map_or_else(String::new, |n| {
+                                                    (*n + 1).to_string()
+                                                })
+                                            })
+                                        })
+                                        .w(rule_index_width)
+                                        .flex_shrink_0(),
+                                    )
+                                    .child(
+                                        secondary(move || rule().kind)
+                                            .w(rule_kind_width)
+                                            .flex_shrink_0()
+                                            .truncate()
+                                            .text_color(accent()),
+                                    )
+                                    .child(
+                                        label(move || rule().payload)
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .truncate(),
+                                    )
+                                    .child(when(
+                                        move || !s.rule_target.is_selected(),
+                                        move || {
+                                            secondary(move || {
+                                                targets::target_display_name(&rule().proxy)
+                                                    .to_owned()
+                                            })
+                                            .w(rule_target_width)
+                                            .flex_shrink_0()
+                                            .truncate()
+                                            .text_color(move || {
+                                                targets::target_tone(&rule().proxy)
+                                            })
+                                        },
+                                    ))
+                                    .child(
+                                        toggle(
+                                            "规则状态",
+                                            move || {
+                                                pending().unwrap_or_else(|| !rule().is_disabled())
+                                            },
+                                            move || {
+                                                if let Some(i) =
+                                                    ids.with(|v| v.get(at.index()).copied())
+                                                {
+                                                    let r = rule();
+                                                    s.send(Action::ToggleRule(
+                                                        r.index.unwrap_or(i),
+                                                        !r.is_disabled(),
+                                                    ))
+                                                }
+                                            },
+                                        )
+                                        .flex_shrink_0()
+                                        .disabled(move || pending().is_some()),
+                                    )
+                            },
+                        )
+                        .fade_edges()
+                        .estimated_item_size(px(45.))
+                        .flex_1()
+                        .empty(s.rule_target.empty(s)),
+                    ),
+            )
+    });
+    view().flex_1().min_h(px(0.)).child(header).child(body)
 }
 
 fn provider_action(s: State, request: Request) -> Action {
